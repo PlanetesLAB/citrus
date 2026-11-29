@@ -2,6 +2,7 @@
 name = "citrus"
 version = "0.1.0"
 edition = "2024"
+documentation = "https://docs.planeteslab.org/citrus/"
 
 [dependencies]
 anyhow = "1.0.104"

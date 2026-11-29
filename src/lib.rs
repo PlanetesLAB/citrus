@@ -7,7 +7,7 @@
 //! from an astronomical source. The code uses unstructured 3D Delaunay grids for photon transport and
 //! accelerated Lambda Iteration for population calculations.
 //!
-//! For a detailed theoretical description of the code, please read the [book](https://planeteslab.github.io/books/citrus/).
+//! For a detailed theoretical description of the code, please read the [book](https://books.planeteslab.org/citrus/).
 
 #![allow(clippy::struct_excessive_bools)]
 #![allow(clippy::cast_possible_truncation)]
