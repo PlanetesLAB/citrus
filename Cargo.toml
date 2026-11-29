@@ -11,7 +11,7 @@ codata = "0.2.2"
 fitsio = "0.21.10"
 ndarray = { version = "0.17.2", features = ["rayon", "serde", "blas"] }
 ndarray-linalg = "0.18.1"
-planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.1.0", features = [
+planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.11.0", features = [
     "serde",
 ] }
 qhull = "0.4.1"
