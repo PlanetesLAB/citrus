@@ -21,6 +21,7 @@ jobs:
       worker: citrus-api-docs
       book-dir: book
       macos: true
+      brew-packages: cfitsio
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     secrets:
       DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
