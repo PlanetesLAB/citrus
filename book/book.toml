@@ -1,0 +1,11 @@
+[book]
+title = "citrus"
+language = "en"
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+site-url = "/citrus/"
+
+[preprocessor.katex]
