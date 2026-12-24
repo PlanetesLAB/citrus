@@ -766,7 +766,7 @@ fn calc_line_amp_erf(
     if vb_new - vb_old > (2.0 * THRESHOLD) {
         get_erf(vb_old, vb_new)
     } else {
-        gauss_line((0.5) * (vb_new + vb_old), 1.0)
+        gauss_line(f64::midpoint(vb_new, vb_old), 1.0)
     }
 }
 
@@ -1430,7 +1430,7 @@ fn trace_ray_smooth(
                     vvi += 1;
                 }
                 buffer.mid_cell_bary[vi] =
-                    0.5 * (buffer.entry_cell_bary[vi] + buffer.exit_cell_bary[vi]);
+                    f64::midpoint(buffer.entry_cell_bary[vi], buffer.exit_cell_bary[vi]);
             }
             do_barycentric_interpolations_vel::<N_DIMS, N_VERT_PER_FACE>(
                 buffer,

@@ -92,20 +92,18 @@ pub fn interpolate_kappa(freq: f64, lam: &RVecView, kap: &RVecView) -> Result<f6
     let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_SI / freq).log10();
 
     let n_entries = lam.len();
-    let kappa_log10: f64;
-
-    if loglam < lam[0] {
+    let kappa_log10 = if loglam < lam[0] {
         // Below range: linear extrapolation in log space
-        kappa_log10 = kap[0] + (loglam - lam[0]) * (kap[1] - kap[0]) / (lam[1] - lam[0]);
+        kap[0] + (loglam - lam[0]) * (kap[1] - kap[0]) / (lam[1] - lam[0])
     } else if loglam > lam[n_entries - 1] {
         // Above range: linear extrapolation in log space
-        kappa_log10 = kap[n_entries - 2]
+        kap[n_entries - 2]
             + (loglam - lam[n_entries - 2]) * (kap[n_entries - 1] - kap[n_entries - 2])
-                / (lam[n_entries - 1] - lam[n_entries - 2]);
+                / (lam[n_entries - 1] - lam[n_entries - 2])
     } else {
         // In range: use the spline
-        kappa_log10 = spline.interpolate(loglam)?;
-    }
+        spline.interpolate(loglam)?
+    };
 
     // Convert from log10 opacity and apply unit conversion factor (cm²/g to m²/kg)
     let kappa = 0.1 * 10f64.powf(kappa_log10);
