@@ -7,6 +7,7 @@ use anyhow::Result;
 use anyhow::{anyhow, bail};
 use codata as cc;
 use ndarray_linalg::{SVD, Solve};
+use planetes_ext::physics::Blackbody;
 use planetes_ext::types::{RMatrix, RVector, UVector};
 use qhull::QhBuilder;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
@@ -25,7 +26,6 @@ use crate::pops::Populations;
 use crate::source::{source_fn_cont, source_fn_line, source_fn_polarized};
 use crate::utils::{
     calc_dust_data, calc_source_fn, gauss_line, get_dtg, get_dust_temp, get_erf, interpolate_kappa,
-    planck_fn,
 };
 
 #[derive(Debug)]
@@ -1853,7 +1853,7 @@ pub fn raytrace(
         img.freq
     };
 
-    let local_cmb = planck_fn(cmb_freq, constants::LOCAL_CMB_TEMP_SI);
+    let local_cmb = Blackbody::new(constants::LOCAL_CMB_TEMP_SI).b_nu(cmb_freq);
     calc_grid_cont_dust_opacity(gp, par, cmb_freq, lam_kap)?;
 
     for ppi in 0..tot_n_img_pxls {

@@ -1,13 +1,14 @@
-// Some auxiliary functions
-use std::io::{self, Write}; // Import the Write trait
+use std::f64::consts::PI;
+use std::io;
+use std::io::Write;
 
 use anyhow::Result;
 use codata as cc;
+use planetes_ext::physics::Blackbody;
 use planetes_ext::types::{RVecView, RVector};
 use statrs::function::erf::erf;
 
 use crate::config::ParameterInput;
-use crate::constants;
 
 use self::interp::{CubicSpline, SplineError};
 
@@ -36,38 +37,18 @@ pub fn calc_source_fn(dtau: f64, taylor_cutoff: f64) -> (f64, f64) {
 }
 
 #[must_use]
-pub fn planck_fn(freq: f64, t_kelvin: f64) -> f64 {
-    if t_kelvin < constants::CITRUS_GLOBAL_EPS {
-        0.0
-    } else {
-        let wn = freq / cc::SPEED_OF_LIGHT_IN_VACUUM_SI;
-        if cc::PLANCK_CONSTANT_SI * freq > 100.0 * cc::BOLTZMANN_CONSTANT_SI * t_kelvin {
-            2.0 * cc::PLANCK_CONSTANT_SI
-                * wn
-                * wn
-                * freq
-                * (-cc::PLANCK_CONSTANT_SI * freq / cc::BOLTZMANN_CONSTANT_SI / t_kelvin).exp()
-        } else {
-            2.0 * cc::PLANCK_CONSTANT_SI * wn * wn * freq
-                / ((cc::PLANCK_CONSTANT_SI * freq / cc::BOLTZMANN_CONSTANT_SI / t_kelvin - 1.0)
-                    .exp()
-                    - 1.0)
-        }
-    }
-}
-
-#[must_use]
 pub fn gauss_line(v: f64, sigma_inv: f64) -> f64 {
-    v * v * sigma_inv * sigma_inv
+    let val = v * sigma_inv;
+    (-val * val).exp()
 }
 
 #[must_use]
 pub fn get_erf(x0: f64, x1: f64) -> f64 {
-    let val0 = erf(x0);
-    let val1 = erf(x1);
-    let diff = val1 - val0;
     let delta_x = x1 - x0;
-    (diff / delta_x).abs()
+    if delta_x == 0.0 {
+        return (-x0 * x0).exp();
+    }
+    0.5 * PI.sqrt() * ((erf(x1) - erf(x0)) / delta_x)
 }
 
 /// This function:
@@ -142,9 +123,10 @@ pub fn calc_dust_data(
     dtg: f64,
     nlines: usize,
 ) {
+    let bb = Blackbody::new(t_kelvin);
     for iline in 0..nlines {
         knus[iline] = kap[iline] * dtg;
-        dusts[iline] = planck_fn(freqs[iline], t_kelvin);
+        dusts[iline] = bb.b_nu(freqs[iline]);
     }
 }
 
@@ -478,4 +460,29 @@ pub mod qrng {
         9767, 9769, 9781, 9787, 9791, 9803, 9811, 9817, 9829, 9833, 9839, 9851, 9857, 9859, 9871,
         9883, 9887, 9901, 9907, 9923, 9929, 9931, 9941, 9949, 9967, 9973,
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gauss_line, get_erf};
+
+    #[test]
+    fn gauss_line_evaluates_gaussian_profile() {
+        assert!((gauss_line(0.0, 1.0 / 200.0) - 1.0).abs() < 1e-15);
+        assert!((gauss_line(200.0, 1.0 / 200.0) - (-1.0_f64).exp()).abs() < 1e-15);
+        assert!((gauss_line(-200.0, 1.0 / 200.0) - (-1.0_f64).exp()).abs() < 1e-15);
+    }
+
+    #[test]
+    fn get_erf_averages_gaussian_over_interval() {
+        // Integral of exp(-t^2) from 0 to 1 is sqrt(pi)/2 * erf(1).
+        let expected = 0.746_824_132_812_427_1;
+        assert!((get_erf(0.0, 1.0) - expected).abs() < 1e-11);
+        assert!((get_erf(0.0, 1.0) - get_erf(1.0, 0.0)).abs() < 1e-15);
+
+        // Degenerate and narrow intervals recover exp(-x^2).
+        let x = 0.7;
+        assert!((get_erf(x, x) - (-x * x).exp()).abs() < 1e-15);
+        assert!((get_erf(x - 1e-4, x + 1e-4) - (-x * x).exp()).abs() < 1e-7);
+    }
 }
