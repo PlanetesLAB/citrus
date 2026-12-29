@@ -99,17 +99,18 @@ pub struct ChainContext {
 impl ChainContext {
     fn build_ray_cell_chain(
         &mut self,
+        ndims: usize,
         x: &RVector,
         dir: &RVector,
         rtp: &RTPreparation,
         simplices: &[Simplex],
     ) -> Result<i32, RTCError> {
-        const NUM_FACES: usize = N_DIMS + 1;
+        let num_faces = ndims + 1;
 
         let buffer_size = 1024;
-        let mut intersects = Vec::with_capacity(NUM_FACES);
-        let mut good_exit_fis = Vec::new();
-        let mut marginal_exit_fis = Vec::new();
+        let mut intersects: Vec<Option<Intersect>> = (0..num_faces).map(|_| None).collect();
+        let mut good_exit_fis = Vec::with_capacity(num_faces);
+        let mut marginal_exit_fis = Vec::with_capacity(num_faces);
 
         let mut following_single_chain = true;
         while following_single_chain {
@@ -118,14 +119,22 @@ impl ChainContext {
                 self.len_chain_ptrs += buffer_size;
                 self.chain_of_cell_ids.resize(self.len_chain_ptrs, 0);
                 self.cell_exit_intersects
-                    .resize_with(self.len_chain_ptrs, Intersect::default);
+                    .resize_with(self.len_chain_ptrs, || Intersect::new(ndims));
             }
             (self.chain_of_cell_ids)[self.ncells_in_chain] = self.isimplex;
-            for fi in 0..NUM_FACES {
+
+            for slot in &mut intersects {
+                *slot = None;
+            }
+            good_exit_fis.clear();
+            marginal_exit_fis.clear();
+
+            for fi in 0..num_faces {
                 if fi != self.entry_face_index
                     && simplices[self.isimplex].neigh[fi].is_none_or(|n| !(self.cell_visited)[n])
                 {
-                    let face = rtp.simplices[self.isimplex].extract_face(fi, &rtp.vertex_coords);
+                    let face =
+                        rtp.simplices[self.isimplex].extract_face(ndims, fi, &rtp.vertex_coords);
                     let mut intersect = face.intersect_line_with_face(x, dir);
                     intersect.fi = fi;
                     if intersect.orientation == Orientation::ExitFace {
@@ -135,7 +144,7 @@ impl ChainContext {
                             marginal_exit_fis.push(fi);
                         }
                     }
-                    intersects.push(intersect);
+                    intersects[fi] = Some(intersect);
                 }
             }
             if good_exit_fis.len() > 1 {
@@ -147,20 +156,17 @@ impl ChainContext {
                     marginal_exit_fis[0]
                 };
                 (self.cell_exit_intersects)[self.ncells_in_chain] =
-                    mem::take(&mut intersects[exit_fi]);
+                    intersects[exit_fi].take().ok_or(RTCError::NotFound)?;
                 self.ncells_in_chain += 1;
-                if simplices[self.isimplex].neigh[exit_fi].is_none() {
-                    self.chain_of_cell_ids.resize(self.ncells_in_chain, 0);
-                    self.cell_exit_intersects
-                        .resize_with(self.ncells_in_chain, Intersect::default);
-                    self.len_chain_ptrs = self.ncells_in_chain;
-                    return Ok(0);
-                } else if let Some(neigh_idx) = simplices[self.isimplex].neigh[exit_fi] {
+                if let Some(neigh_idx) = simplices[self.isimplex].neigh[exit_fi] {
                     self.entry_face_index =
-                        simplices[neigh_idx].get_new_entry_face_index(self.isimplex)?;
+                        simplices[neigh_idx].get_new_entry_face_index(ndims, self.isimplex)?;
                     self.isimplex = neigh_idx;
                 } else {
-                    return Err(RTCError::NotFound);
+                    self.chain_of_cell_ids.truncate(self.ncells_in_chain);
+                    self.cell_exit_intersects.truncate(self.ncells_in_chain);
+                    self.len_chain_ptrs = self.ncells_in_chain;
+                    return Ok(0);
                 }
             } else {
                 following_single_chain = false;
@@ -171,24 +177,31 @@ impl ChainContext {
             return Ok(3);
         }
 
+        let saved_isimplex = self.isimplex;
+        let saved_entry_face = self.entry_face_index;
+        let saved_ncells = self.ncells_in_chain;
+
         let mut i = 0;
         let mut status = 4;
         while i < marginal_exit_fis.len() && status > 0 {
             let exit_fi = marginal_exit_fis[i];
-            (self.cell_exit_intersects)[self.ncells_in_chain] = mem::take(&mut intersects[exit_fi]);
-            if simplices[self.isimplex].neigh[exit_fi].is_none() {
-                self.chain_of_cell_ids.resize(self.ncells_in_chain, 0);
-                self.cell_exit_intersects
-                    .resize_with(self.ncells_in_chain, Intersect::default);
+            self.isimplex = saved_isimplex;
+            self.entry_face_index = saved_entry_face;
+            self.ncells_in_chain = saved_ncells;
+            (self.chain_of_cell_ids)[self.ncells_in_chain] = saved_isimplex;
+            (self.cell_exit_intersects)[self.ncells_in_chain] =
+                intersects[exit_fi].take().ok_or(RTCError::NotFound)?;
+            self.ncells_in_chain += 1;
+            if let Some(neigh_idx) = simplices[saved_isimplex].neigh[exit_fi] {
+                self.entry_face_index =
+                    simplices[neigh_idx].get_new_entry_face_index(ndims, saved_isimplex)?;
+                self.isimplex = neigh_idx;
+                status = self.build_ray_cell_chain(ndims, x, dir, rtp, simplices)?;
+            } else {
+                self.chain_of_cell_ids.truncate(self.ncells_in_chain);
+                self.cell_exit_intersects.truncate(self.ncells_in_chain);
                 self.len_chain_ptrs = self.ncells_in_chain;
                 return Ok(0);
-            } else if let Some(neigh_idx) = simplices[self.isimplex].neigh[exit_fi] {
-                self.entry_face_index =
-                    simplices[neigh_idx].get_new_entry_face_index(self.isimplex)?;
-                self.isimplex = neigh_idx;
-                status = self.build_ray_cell_chain(x, dir, rtp, simplices)?;
-            } else {
-                return Err(RTCError::NotFound);
             }
 
             i += 1;
@@ -218,28 +231,28 @@ impl Simplex {
     /// spatial coordinates of the centre of the simplex, not of the face. This is
     /// designed to facilitate orientation of the face and thus to help determine
     /// whether rays which cross it are entering or exiting the simplex.
-    fn extract_face(&self, fi: usize, vertex_coords: &RVector) -> Face {
-        let num_faces = N_DIMS + 1;
-        let mut face = Face::default();
+    fn extract_face(&self, ndims: usize, fi: usize, vertex_coords: &RVector) -> Face {
+        let num_faces = ndims + 1;
+        let mut face = Face::new(ndims);
         let mut vvi = 0;
         for vi in 0..num_faces {
             if vi != fi {
                 let gi = self.vertex[vi];
-                for di in 0..N_DIMS {
-                    face.r[vvi][di] = vertex_coords[N_DIMS * gi + di];
+                for di in 0..ndims {
+                    face.r[vvi][di] = vertex_coords[ndims * gi + di];
                 }
                 vvi += 1;
             }
         }
-        for di in 0..N_DIMS {
+        for di in 0..ndims {
             face.simplex_centres[di] = self.centres[di];
         }
         face
     }
 
     /// Finds the index of the old cell in the face list of the new cell.
-    fn get_new_entry_face_index(&self, dci: usize) -> Result<usize, RTCError> {
-        let num_faces = N_DIMS + 1;
+    fn get_new_entry_face_index(&self, ndims: usize, dci: usize) -> Result<usize, RTCError> {
+        let num_faces = ndims + 1;
         self.neigh
             .iter()
             .take(num_faces)
@@ -274,6 +287,15 @@ pub struct Intersect {
     pub coll_par: f64,
 }
 
+impl Intersect {
+    fn new(ndims: usize) -> Self {
+        Self {
+            bary: RVector::zeros(ndims),
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub enum Orientation {
     ExitFace,
@@ -293,6 +315,13 @@ pub struct Face {
 }
 
 impl Face {
+    fn new(ndims: usize) -> Self {
+        Self {
+            r: vec![RVector::zeros(ndims); ndims],
+            simplex_centres: RVector::zeros(ndims),
+        }
+    }
+
     /// Each of the faces of a polytope in N spatial dimensions is itself a polytope in
     /// N-1 dimensions. Each face can therefore be represented via the coordinates of
     /// its vertices expressed in an (N-1)-dimensional frame oriented so as to be
@@ -301,52 +330,50 @@ impl Face {
     /// coordinates in N dimensions of its N-1 basis vectors) and the coordinates in it
     /// of each of the M face vertices. (If the face is simplicial, M==N.)
     ///
-    /// The calling routine should call freeFacePlusBasis() after it is finished with
-    /// the returned object.
-    ///
     /// Note that numVertices (a.k.a. M) is expected to be >= numDims (a.k.a. N). The
     /// thing would not make much sense otherwise.
     fn basis(&self, nvertices: usize) -> FaceBasis {
-        let mut vs = vec![RVector::zeros(nvertices); nvertices - 1];
-        let mut facebasis = FaceBasis::new();
-        for di in 0..N_DIMS {
+        let ndims = self.r.len();
+        let mut vs = vec![RVector::zeros(ndims); nvertices - 1];
+        let mut facebasis = FaceBasis::new(ndims);
+        for di in 0..ndims {
             facebasis.origin[di] = self.r[0][di];
         }
         for (vi, vsi) in vs.iter_mut().enumerate().take(nvertices - 1) {
-            for di in 0..N_DIMS {
+            for di in 0..ndims {
                 vsi[di] = self.r[vi + 1][di] - self.r[0][di];
             }
         }
-        for (i, _) in vs.iter().enumerate().take(N_DIMS - 1) {
-            for (di, _) in vs.iter().enumerate().take(N_DIMS) {
+        for i in 0..(ndims - 1) {
+            for di in 0..ndims {
                 facebasis.axes[i][di] = vs[i][di];
             }
             for j in 0..i {
                 let mut dotval = 0.0;
-                for di in 0..N_DIMS {
+                for di in 0..ndims {
                     dotval += facebasis.axes[i][di] * facebasis.axes[j][di];
                 }
-                for di in 0..N_DIMS {
+                for di in 0..ndims {
                     facebasis.axes[i][di] -= dotval * facebasis.axes[j][di];
                 }
             }
             let mut norm = 0.0;
-            for di in 0..N_DIMS {
+            for di in 0..ndims {
                 norm += facebasis.axes[i][di] * facebasis.axes[i][di];
             }
             norm = 1.0 / norm.sqrt();
-            for di in 0..N_DIMS {
+            for di in 0..ndims {
                 facebasis.axes[i][di] *= norm;
             }
         }
 
-        for ddi in 0..N_DIMS - 1 {
+        for ddi in 0..(ndims - 1) {
             facebasis.r[0][ddi] = 0.0;
         }
         for vi in 1..nvertices {
-            for ddi in 0..N_DIMS - 1 {
+            for ddi in 0..(ndims - 1) {
                 let mut dotval = 0.0;
-                for (di, _) in vs.iter().enumerate().take(N_DIMS) {
+                for di in 0..ndims {
                     dotval += vs[vi - 1][di] * facebasis.axes[ddi][di];
                 }
                 facebasis.r[vi][ddi] = dotval;
@@ -356,26 +383,27 @@ impl Face {
     }
 
     fn intersect_line_with_face(&self, x: &RVector, dir: &RVector) -> Intersect {
-        let mut vs = RMatrix::zeros((N_DIMS - 1, N_DIMS));
-        let mut norm = RVector::zeros(N_DIMS);
-        let mut px_in_face = RVector::zeros(N_DIMS - 1);
-        let mut t_mat = vec![RVector::zeros(N_DIMS - 1); N_DIMS - 1];
-        let mut b_vec = RVector::zeros(N_DIMS - 1);
-        let mut intersect = Intersect::default();
+        let ndims = self.r.len();
+        let mut vs = RMatrix::zeros((ndims - 1, ndims));
+        let mut norm = RVector::zeros(ndims);
+        let mut px_in_face = RVector::zeros(ndims - 1);
+        let mut t_mat = vec![RVector::zeros(ndims - 1); ndims - 1];
+        let mut b_vec = RVector::zeros(ndims - 1);
+        let mut intersect = Intersect::new(ndims);
 
-        for vi in 0..(N_DIMS - 1) {
-            for di in 0..N_DIMS {
+        for vi in 0..(ndims - 1) {
+            for di in 0..ndims {
                 vs[[vi, di]] = self.r[vi + 1][di] - self.r[0][di];
             }
         }
-        if N_DIMS == 2 {
+        if ndims == 2 {
             norm[0] = -vs[[0, 1]];
             norm[1] = vs[[0, 0]];
-        } else if N_DIMS == 3 {
+        } else if ndims == 3 {
             // Calculate norm via cross product.
-            for di in 0..N_DIMS {
-                let j = (di + 1) % N_DIMS;
-                let k = (di + 2) % N_DIMS;
+            for di in 0..ndims {
+                let j = (di + 1) % ndims;
+                let k = (di + 2) % ndims;
                 norm[di] = vs[[0, j]] * vs[[1, k]] - vs[[0, k]] * vs[[1, j]];
             }
         } else {
@@ -383,7 +411,7 @@ impl Face {
         }
 
         let mut test_sum_for_clockwise = 0.0;
-        for di in 0..N_DIMS {
+        for di in 0..ndims {
             test_sum_for_clockwise += norm[di] * (self.r[0][di] - self.simplex_centres[di]);
         }
         if test_sum_for_clockwise < 0.0 {
@@ -398,27 +426,27 @@ impl Face {
         };
 
         let mut numerator = 0.0;
-        for di in 0..N_DIMS {
+        for di in 0..ndims {
             numerator += norm[di] * (self.r[0][di] - x[di]);
         }
         intersect.dist = numerator / norm_dot_dx;
-        let face_plus_basis = self.basis(N_DIMS);
-        for i in 0..N_DIMS - 1 {
+        let face_plus_basis = self.basis(ndims);
+        for i in 0..(ndims - 1) {
             px_in_face[i] = 0.0;
-            for di in 0..N_DIMS {
+            for di in 0..ndims {
                 px_in_face[i] += (x[di] + intersect.dist * dir[di] - face_plus_basis.origin[di])
                     * face_plus_basis.axes[i][di];
             }
         }
 
-        if N_DIMS == 2 || N_DIMS == 3 {
-            for i in 0..N_DIMS - 1 {
-                for j in 0..N_DIMS - 1 {
+        if ndims == 2 || ndims == 3 {
+            for i in 0..(ndims - 1) {
+                for j in 0..(ndims - 1) {
                     t_mat[i][j] = face_plus_basis.r[j + 1][i] - face_plus_basis.r[0][i];
                     b_vec[i] = px_in_face[i] - face_plus_basis.r[0][i];
                 }
             }
-            if N_DIMS == 2 {
+            if ndims == 2 {
                 intersect.bary[1] = b_vec[0] / t_mat[0][0];
             } else {
                 let det = t_mat[0][0] * t_mat[1][1] - t_mat[0][1] * t_mat[1][0];
@@ -430,7 +458,7 @@ impl Face {
         }
 
         intersect.bary[0] = 1.0;
-        for i in 1..N_DIMS {
+        for i in 1..ndims {
             intersect.bary[0] -= intersect.bary[i];
         }
         let di = 0;
@@ -439,7 +467,7 @@ impl Face {
         } else {
             intersect.coll_par = 1.0 - intersect.bary[di];
         }
-        for di in 1..N_DIMS {
+        for di in 1..ndims {
             if intersect.bary[di] < 0.5 {
                 if intersect.bary[di] < intersect.coll_par {
                     intersect.coll_par = intersect.bary[di];
@@ -464,13 +492,11 @@ pub struct FaceBasis {
 }
 
 impl FaceBasis {
-    /// Constructor for `FaceBasis`, initializes vectors dynamically based on [`N_DIMS`].
-    fn new() -> Self {
-        let n_dims = N_DIMS;
+    fn new(ndims: usize) -> Self {
         FaceBasis {
-            axes: vec![RVector::zeros(n_dims); n_dims - 1],
-            r: vec![RVector::zeros(n_dims - 1); n_dims],
-            origin: RVector::zeros(n_dims),
+            axes: vec![RVector::zeros(ndims); ndims - 1],
+            r: vec![RVector::zeros(ndims - 1); ndims],
+            origin: RVector::zeros(ndims),
         }
     }
 }
@@ -508,9 +534,9 @@ impl BaryVelocityBuffer {
             entry_cell_bary: RVector::zeros(num_vertices),
             mid_cell_bary: RVector::zeros(num_vertices),
             exit_cell_bary: RVector::zeros(num_vertices),
-            vertex_velocities: vec![RVector::zeros(num_vertices); N_DIMS],
+            vertex_velocities: vec![RVector::zeros(N_DIMS); num_vertices],
             edge_vertex_indices: vec![[0; 2]; num_edges],
-            edge_velocities: vec![RVector::zeros(num_edges); N_DIMS],
+            edge_velocities: vec![RVector::zeros(N_DIMS); num_edges],
             shape_fns: RVector::zeros(num_vertices + num_edges),
         };
         let mut ei = 0;
@@ -563,7 +589,7 @@ fn follow_ray_through_cells(
     for (isimplex, simplex) in rtp.simplices.iter().enumerate() {
         for fi in 0..num_faces {
             if simplex.neigh[fi].is_none() {
-                let face = rtp.simplices[isimplex].extract_face(fi, &rtp.vertex_coords);
+                let face = rtp.simplices[isimplex].extract_face(ndims, fi, &rtp.vertex_coords);
                 let mut intersect = face.intersect_line_with_face(x, dir);
                 intersect.fi = fi;
                 if intersect.orientation == Orientation::EntryFace
@@ -591,15 +617,19 @@ fn follow_ray_through_cells(
     let mut status = 1;
     let mut cntxt = ChainContext {
         cell_visited: vec![false; rtp.simplices.len()],
-        isimplex: entry_simplices[i],
-        entry_face_index: entry_fis[i],
+        isimplex: 0,
+        entry_face_index: 0,
         ncells_in_chain: 0,
         len_chain_ptrs: 0,
         chain_of_cell_ids: Vec::with_capacity(1024),
         cell_exit_intersects: Vec::with_capacity(1024),
     };
     while i < num_entry_faces && status > 0 {
-        status = cntxt.build_ray_cell_chain(x, dir, rtp, rtp.simplices.as_slice())?;
+        cntxt.cell_visited.fill(false);
+        cntxt.isimplex = entry_simplices[i];
+        cntxt.entry_face_index = entry_fis[i];
+        cntxt.ncells_in_chain = 0;
+        status = cntxt.build_ray_cell_chain(ndims, x, dir, rtp, rtp.simplices.as_slice())?;
         i += 1;
     }
 
@@ -1991,12 +2021,16 @@ mod tests {
 
     use crate::config::ParameterInput;
     use crate::engine::LamKap;
+    use crate::grid::DelaunayResult;
+    use crate::grid::delaunay;
     use crate::grid::{Grid, Point};
 
-    use super::RayData;
+    use super::RTCResult;
+    use super::{RTPreparation, RayData};
     use super::{
         calc_grid_cont_dust_opacity, calc_line_amp_erf, calc_line_amp_interp, calc_line_amp_sample,
-        get_2d_cells, line_plane_intersect,
+        convert_cell_to_simplex, extract_grid_xs, follow_ray_through_cells, get_2d_cells,
+        line_plane_intersect,
     };
 
     #[test]
@@ -2115,5 +2149,103 @@ mod tests {
                 assert!(simplices[*neigh].neigh.contains(&Some(idx)));
             }
         }
+    }
+
+    #[test]
+    fn follow_ray_through_2d_cells_crosses_unit_square() {
+        let coords = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)];
+        let rays: Vec<RayData> = coords
+            .iter()
+            .map(|&(x, y)| RayData {
+                x,
+                y,
+                intensity: RVector::zeros(1),
+                tau: RVector::zeros(1),
+                ppi: 0,
+                is_inside_image: true,
+            })
+            .collect();
+        let simplices = get_2d_cells(&rays, rays.len()).unwrap();
+        let mut vertex_coords = RVector::zeros(2 * coords.len());
+        for (i, &(x, y)) in coords.iter().enumerate() {
+            vertex_coords[2 * i] = x;
+            vertex_coords[2 * i + 1] = y;
+        }
+        let rtp = RTPreparation {
+            simplices,
+            vertex_coords,
+        };
+
+        let start = RVector::from_vec(vec![0.3, -1.0]);
+        let dir = RVector::from_vec(vec![0.0, 1.0]);
+        let RTCResult::Success {
+            entry_intersect_first_cell,
+            chain_cell_ids,
+            exit_intersects,
+            len_chain_ptrs,
+        } = follow_ray_through_cells(2, &start, &dir, &rtp).unwrap()
+        else {
+            panic!("expected 2D ray to cross unit square");
+        };
+
+        assert_eq!(len_chain_ptrs, 3);
+        assert_eq!(chain_cell_ids.len(), 3);
+        assert_eq!(exit_intersects.len(), 3);
+        assert!((entry_intersect_first_cell.dist - 1.0).abs() < 1e-14);
+        assert!((exit_intersects[0].dist - 1.3).abs() < 1e-14);
+        assert!((exit_intersects[1].dist - 1.7).abs() < 1e-14);
+        assert!((exit_intersects[2].dist - 2.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn follow_ray_through_3d_cells_crosses_octahedron() {
+        let coords = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let mut gp: Vec<Grid> = coords
+            .iter()
+            .enumerate()
+            .map(|(id, &x)| Grid {
+                id: id as i32,
+                x: x.to_vec(),
+                ..Default::default()
+            })
+            .collect();
+        let par = ParameterInput {
+            ncell: gp.len(),
+            ..Default::default()
+        };
+        let DelaunayResult::Cells(cells) = delaunay(&mut gp, par.ncell, true, true).unwrap() else {
+            panic!("expected 3D Delaunay cells");
+        };
+        let rtp = RTPreparation {
+            simplices: convert_cell_to_simplex(&cells, &par, &gp),
+            vertex_coords: extract_grid_xs(par.ncell, &gp),
+        };
+
+        // At (x, y) = (0.2, 0.3), the octahedron |x| + |y| + |z| <= 1 spans z in [-0.5, 0.5].
+        let start = RVector::from_vec(vec![0.2, 0.3, -2.0]);
+        let dir = RVector::from_vec(vec![0.0, 0.0, 1.0]);
+        let RTCResult::Success {
+            entry_intersect_first_cell,
+            chain_cell_ids,
+            exit_intersects,
+            len_chain_ptrs,
+        } = follow_ray_through_cells(3, &start, &dir, &rtp).unwrap()
+        else {
+            panic!("expected 3D ray to cross octahedron");
+        };
+
+        assert_eq!(len_chain_ptrs, 2);
+        assert_eq!(chain_cell_ids.len(), 2);
+        assert!((entry_intersect_first_cell.dist - 1.5).abs() < 1e-14);
+        assert!((exit_intersects[0].dist - 2.0).abs() < 1e-14);
+        assert!((exit_intersects[1].dist - 2.5).abs() < 1e-14);
     }
 }
