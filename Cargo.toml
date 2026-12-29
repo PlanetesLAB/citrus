@@ -5,18 +5,19 @@ edition = "2024"
 documentation = "https://docs.planeteslab.org/citrus/"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 codata = "0.2.2"
 ndarray = { version = "0.17.2", features = ["rayon", "serde"] }
-planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.11.0", features = [
+planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.16.0", features = [
     "serde",
+    "ndarray",
 ] }
 qhull = "0.4.1"
-rand = "0.10.3"
+rand = "0.10.5"
 rayon = "1.12.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 statrs = "0.19.1"
-toml = "1.1.8"
+toml = "1.2.3"
 
 [profile.release]
 lto = true        # Link-time optimization
