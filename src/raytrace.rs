@@ -705,23 +705,15 @@ fn calc_grid_cont_dust_opacity(
 ///
 /// # Note
 /// This is called from within the multi-threaded block.
-fn calc_line_amp_sample(
-    vfac: &mut f64,
-    projection_velocities: &RVector,
-    delta_v: f64,
-    binv: f64,
-    nsteps: usize,
-    nsteps_inv: f64,
-) -> f64 {
-    for i in 0..nsteps {
-        let v = delta_v - projection_velocities[i];
-        let val = v.abs() * binv;
-        if val <= 2500.0 {
-            *vfac += -(val * val).exp();
-        }
+fn calc_line_amp_sample(projection_velocities: &RVector, delta_v: f64, binv: f64) -> f64 {
+    if projection_velocities.is_empty() {
+        return 0.0;
     }
-    *vfac *= nsteps_inv;
-    *vfac
+    let sum: f64 = projection_velocities
+        .iter()
+        .map(|&proj_vel| gauss_line(delta_v - proj_vel, binv))
+        .sum();
+    sum / (projection_velocities.len() as f64)
 }
 
 /// The bulk velocity of the model material can vary significantly with position,
@@ -733,14 +725,7 @@ fn calc_line_amp_sample(
 /// # Note
 /// This is called from within the multi-threaded block.
 fn calc_line_amp_interp(binv: f64, delta_v: f64, projection_vel_ray: f64) -> f64 {
-    const THRESHOLD: f64 = 2500.0;
-    let v = delta_v - projection_vel_ray;
-    let val = v.abs() * binv;
-    if val <= THRESHOLD {
-        -(val * val).exp()
-    } else {
-        0.0
-    }
+    gauss_line(delta_v - projection_vel_ray, binv)
 }
 
 /// Approximates the average line-shape function along a path segment.
@@ -763,7 +748,7 @@ fn calc_line_amp_erf(
 
     let vb_old = binv * (delta_v - projection_vel_old);
     let vb_new = binv * (delta_v - projection_vel_new);
-    if vb_new - vb_old > (2.0 * THRESHOLD) {
+    if (vb_new - vb_old).abs() > (2.0 * THRESHOLD) {
         get_erf(vb_old, vb_new)
     } else {
         gauss_line(f64::midpoint(vb_new, vb_old), 1.0)
@@ -912,14 +897,7 @@ fn trace_ray(
                                     return Err(RTCError::EmptyGrid);
                                 };
                                 let vfac = if par.use_vel_func_in_raytrace {
-                                    calc_line_amp_sample(
-                                        &mut 0f64,
-                                        &projection_velocities,
-                                        delta_v,
-                                        binv,
-                                        N_STEPS_THROUGH_CELL,
-                                        N_STEPS_INV,
-                                    )
+                                    calc_line_amp_sample(&projection_velocities, delta_v, binv)
                                 } else {
                                     gauss_line(delta_v - dx.dot(&gp[posn].vel), binv)
                                 };
@@ -1502,10 +1480,10 @@ fn trace_ray_smooth(
                                 let delta_v = v_this_channel - img.source_velocity - line_red_shift;
                                 let vfac = if img.do_interpolate_vels {
                                     calc_line_amp_erf(
-                                        projection_vel_old,
-                                        projection_vel_new,
                                         gips[2].mol[moli].binv,
                                         delta_v - projection_vel_offset,
+                                        projection_vel_old,
+                                        projection_vel_new,
                                     )
                                 } else {
                                     calc_line_amp_interp(
@@ -2085,4 +2063,42 @@ pub fn raytrace(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use planetes_ext::types::RVector;
+
+    use super::{calc_line_amp_erf, calc_line_amp_interp, calc_line_amp_sample};
+
+    #[test]
+    fn calc_line_amp_sample_averages_gaussian_profile() {
+        let binv = 1.0 / 200.0;
+        let vels = RVector::from_vec(vec![0.0, 200.0]);
+        let actual = calc_line_amp_sample(&vels, 0.0, binv);
+        let expected = f64::midpoint(1.0, (-1.0_f64).exp());
+        assert!((actual - expected).abs() < 1e-15);
+    }
+
+    #[test]
+    fn calc_line_amp_interp_evaluates_gaussian_profile() {
+        let binv = 1.0 / 200.0;
+        assert!((calc_line_amp_interp(binv, 100.0, 100.0) - 1.0).abs() < 1e-15);
+        assert!((calc_line_amp_interp(binv, 300.0, 100.0) - (-1.0_f64).exp()).abs() < 1e-15);
+        assert_eq!(calc_line_amp_interp(binv, 1e9, 0.0), 0.0);
+    }
+
+    #[test]
+    fn calc_line_amp_erf_is_symmetric_in_velocity_direction() {
+        let binv = 1.0 / 200.0;
+        let forward = calc_line_amp_erf(binv, 0.0, 0.0, 200.0);
+        let reverse = calc_line_amp_erf(binv, 0.0, 200.0, 0.0);
+        let expected = 0.746_824_132_812_427_1;
+        assert!((forward - expected).abs() < 1e-11);
+        assert!((forward - reverse).abs() < 1e-15);
+
+        // Tiny velocity gradient falls back smoothly to the midpoint Gaussian.
+        let small = calc_line_amp_erf(binv, 200.0, 0.0, 1e-4);
+        assert!((small - (-1.0_f64).exp()).abs() < 1e-6);
+    }
 }
