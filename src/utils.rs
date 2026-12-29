@@ -51,45 +51,33 @@ pub fn get_erf(x0: f64, x1: f64) -> f64 {
     0.5 * PI.sqrt() * ((erf(x1) - erf(x0)) / delta_x)
 }
 
-/// This function:
-/// 1. Converts frequency to wavelength in log10 space
-/// 2. Handles extrapolation outside the table range
-/// 3. Converts results from cm²/g to m²/kg (0.1 factor)
+/// Interpolates dust opacity $\kappa_\nu$ ($\mathrm{cm^2\,g^{-1}}$) at frequency
+/// `freq` ($\mathrm{Hz}$) from tabulated $\log_{10}(\lambda / \mathrm{cm})$ and
+/// $\log_{10}(\kappa / \mathrm{cm^2\,g^{-1}})$ arrays.
 ///
-/// Parameters:
-/// - freq: Frequency
-/// - lamtab: Array of log10 wavelength values
-/// - kaptab: Array of log10 opacity values
-/// - n_entries: Number of entries in the arrays
+/// Uses a natural cubic spline inside the table range and linear extrapolation
+/// in $\log_{10}$ space outside the endpoints.
 pub fn interpolate_kappa(freq: f64, lam: &RVecView, kap: &RVecView) -> Result<f64, SplineError> {
     if lam.len() != kap.len() {
         return Err(SplineError::DifferentLengths);
     }
 
-    // Create the spline
     let spline = CubicSpline::new(lam, kap)?;
 
-    // Calculate log10 of wavelength (SPEED_OF_LIGHT_SI / freq)
-    let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_SI / freq).log10();
+    let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / freq).log10();
 
     let n_entries = lam.len();
     let kappa_log10 = if loglam < lam[0] {
-        // Below range: linear extrapolation in log space
         kap[0] + (loglam - lam[0]) * (kap[1] - kap[0]) / (lam[1] - lam[0])
     } else if loglam > lam[n_entries - 1] {
-        // Above range: linear extrapolation in log space
         kap[n_entries - 2]
             + (loglam - lam[n_entries - 2]) * (kap[n_entries - 1] - kap[n_entries - 2])
                 / (lam[n_entries - 1] - lam[n_entries - 2])
     } else {
-        // In range: use the spline
         spline.interpolate(loglam)?
     };
 
-    // Convert from log10 opacity and apply unit conversion factor (cm²/g to m²/kg)
-    let kappa = 0.1 * 10f64.powf(kappa_log10);
-
-    Ok(kappa)
+    Ok(10f64.powf(kappa_log10))
 }
 
 #[must_use]
@@ -104,13 +92,13 @@ pub fn get_dust_temp(ts_kelvin: &[f64; 2]) -> f64 {
 #[must_use]
 pub fn get_dtg(par: &ParameterInput, dens: &RVecView, gtd: f64) -> f64 {
     if par.collisional_partner_user_set_flags == 0 {
-        cc::ATOMIC_UNIT_OF_MASS_SI * 2.4 * dens[0] / gtd
+        cc::ATOMIC_UNIT_OF_MASS_CGS * 2.4 * dens[0] / gtd
     } else {
         let mut gas_mass_density_amus = 0.0;
         for i in 0..par.n_densities {
             gas_mass_density_amus += dens[i] * par.collisional_partner_mol_weights[i];
         }
-        cc::ATOMIC_UNIT_OF_MASS_SI * gas_mass_density_amus / gtd
+        cc::ATOMIC_UNIT_OF_MASS_CGS * gas_mass_density_amus / gtd
     }
 }
 
@@ -464,7 +452,12 @@ pub mod qrng {
 
 #[cfg(test)]
 mod tests {
-    use super::{gauss_line, get_erf};
+    use codata as cc;
+    use planetes_ext::types::RVector;
+
+    use crate::config::ParameterInput;
+
+    use super::{gauss_line, get_dtg, get_erf, interpolate_kappa};
 
     #[test]
     fn gauss_line_evaluates_gaussian_profile() {
@@ -484,5 +477,31 @@ mod tests {
         let x = 0.7;
         assert!((get_erf(x, x) - (-x * x).exp()).abs() < 1e-15);
         assert!((get_erf(x - 1e-4, x + 1e-4) - (-x * x).exp()).abs() < 1e-7);
+    }
+
+    #[test]
+    fn interpolate_kappa_uses_cgs_wavelength_and_opacity() {
+        // Pure power law kappa(lambda) = 10 * (lambda / 1e-2 cm)^(-2) in cm^2/g.
+        let log_lam = RVector::from_vec(vec![-3.0, -2.0, -1.0]);
+        let log_kap = RVector::from_vec(vec![3.0, 1.0, -1.0]);
+
+        // Interior: lambda = 1e-2 cm (100 um) -> kappa = 10 cm^2/g.
+        let freq_mid = cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / 1e-2;
+        let k_mid = interpolate_kappa(freq_mid, &log_lam.view(), &log_kap.view()).unwrap();
+        assert!((k_mid - 10.0).abs() < 1e-12);
+
+        // Upper wavelength extrapolation: lambda = 1.0 cm -> kappa = 1e-3 cm^2/g.
+        let freq_long = cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / 1.0;
+        let k_long = interpolate_kappa(freq_long, &log_lam.view(), &log_kap.view()).unwrap();
+        assert!(((k_long - 1e-3) / 1e-3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn get_dtg_returns_cgs_dust_mass_density() {
+        let par = ParameterInput::default();
+        let dens = RVector::from_vec(vec![1e6]);
+        let rho_dust = get_dtg(&par, &dens.view(), 100.0);
+        let expected = cc::ATOMIC_UNIT_OF_MASS_CGS * 2.4 * 1e6 / 100.0;
+        assert!(((rho_dust - expected) / expected).abs() < 1e-15);
     }
 }

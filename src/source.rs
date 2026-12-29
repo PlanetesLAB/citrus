@@ -85,7 +85,8 @@ pub fn source_fn_line(
     jnu: f64,
     alpha: f64,
 ) -> (f64, f64) {
-    let hpip: f64 = cc::PLANCK_CONSTANT_SI * cc::SPEED_OF_LIGHT_IN_VACUUM_SI / 4.0 / PI / PI.sqrt();
+    let hpip: f64 =
+        cc::PLANCK_CONSTANT_CGS * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / (4.0 * PI * PI.sqrt());
     (
         jnu + vfac * hpip * mol.spec_num_dens[mol_data.lau[linei]] * mol_data.aeinst[linei],
         alpha

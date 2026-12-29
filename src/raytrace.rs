@@ -883,11 +883,11 @@ fn trace_ray(
                                 let line_red_shift = if let Some(trans) = img.trans {
                                     (mol_data[moli].freq[trans] - mol_data[moli].freq[linei])
                                         / mol_data[moli].freq[trans]
-                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_SI
+                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS
                                 } else {
                                     (img.freq - mol_data[moli].freq[linei])
                                         / mol_data[moli].freq[linei]
-                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_SI
+                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS
                                 };
                                 let delta_v = v_this_chan - img.source_velocity - line_red_shift;
                                 let binv = if let Some(mols) = &gp[posn].mol {
@@ -1472,10 +1472,10 @@ fn trace_ray_smooth(
                             {
                                 let line_red_shift = if let Some(trans) = img.trans {
                                     (mdi.freq[trans] - mdi.freq[linei]) / mdi.freq[trans]
-                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_SI
+                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS
                                 } else {
                                     (img.freq - mdi.freq[linei]) / mdi.freq[linei]
-                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_SI
+                                        * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS
                                 };
                                 let delta_v = v_this_channel - img.source_velocity - line_red_shift;
                                 let vfac = if img.do_interpolate_vels {
@@ -1793,14 +1793,15 @@ pub fn raytrace(
             img.freq = mol_data[img.mol_i].freq[trans];
         }
         if img.bandwidth > 0.0 && img.vel_res > 0.0 {
-            img.nchan = (img.bandwidth / (img.vel_res / cc::SPEED_OF_LIGHT_IN_VACUUM_SI * img.freq))
+            img.nchan = (img.bandwidth
+                / (img.vel_res / cc::SPEED_OF_LIGHT_IN_VACUUM_CGS * img.freq))
                 as usize;
         } else if img.bandwidth > 0.0 && img.nchan > 0 {
             img.vel_res =
-                img.bandwidth * cc::SPEED_OF_LIGHT_IN_VACUUM_SI / img.freq / img.nchan as f64;
+                img.bandwidth * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / img.freq / img.nchan as f64;
         } else {
             img.bandwidth =
-                img.nchan as f64 * img.vel_res / cc::SPEED_OF_LIGHT_IN_VACUUM_SI * img.freq;
+                img.nchan as f64 * img.vel_res / cc::SPEED_OF_LIGHT_IN_VACUUM_CGS * img.freq;
         }
     }
 
