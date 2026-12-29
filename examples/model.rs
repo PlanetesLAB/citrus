@@ -3,54 +3,30 @@ use std::env;
 use anyhow::Result;
 use anyhow::bail;
 use codata as cc;
+use planetes_ext::interp;
+use planetes_ext::types::Vec3;
 
 use citrus::config::Config;
-use citrus::engine;
+use citrus::engine::Engine;
 use citrus::models::Model;
-use planetes_ext::types::Vec3;
 
 pub struct Lime;
 
 impl Model for Lime {
     fn density(&self, point: &Vec3) -> f64 {
-        let rmin = 0.7 * cc::astro::AU_SI;
-        let r = point.norm();
-
-        let r = if r > rmin { r } else { rmin };
-
-        1.5e6 * (r / (300.0 * cc::astro::AU_SI)).powf(-1.5) * 1e6
+        let rmin = 0.7 * cc::astro::AU_CGS;
+        let r = point.norm().max(rmin);
+        1.5e6 * (r / (300.0 * cc::astro::AU_CGS)).powf(-1.5)
     }
 
     fn temperature(&self, point: &Vec3) -> f64 {
-        const TEMP: [[f64; 10]; 2] = [
-            [
-                2.0e13, 5.0e13, 8.0e13, 1.1e14, 1.4e14, 1.7e14, 2.0e14, 2.3e14, 2.6e14, 2.9e14,
-            ],
-            [
-                44.777, 31.037, 25.718, 22.642, 20.560, 19.023, 17.826, 16.857, 16.050, 15.364,
-            ],
+        const RADII_CM: [f64; 10] = [
+            2.0e15, 5.0e15, 8.0e15, 1.1e16, 1.4e16, 1.7e16, 2.0e16, 2.3e16, 2.6e16, 2.9e16,
         ];
-
-        let r = point.norm();
-
-        let x0 = if r < TEMP[0][0] || r > TEMP[0][9] {
-            0
-        } else {
-            TEMP[0].iter().position(|&x| x > r).unwrap_or(9)
-        };
-
-        if r < TEMP[0][0] || r > TEMP[0][9] {
-            TEMP[1][0]
-        } else if r > TEMP[0][9] {
-            TEMP[1][9]
-        } else {
-            let x1 = TEMP[0][x0];
-            let x2 = TEMP[0][x0 - 1];
-            let y1 = TEMP[1][x0];
-            let y2 = TEMP[1][x0 - 1];
-
-            y2 + (y1 - y2) * (r - x2) / (x1 - x2)
-        }
+        const TEMPS_K: [f64; 10] = [
+            44.777, 31.037, 25.718, 22.642, 20.560, 19.023, 17.826, 16.857, 16.050, 15.364,
+        ];
+        interp::linear(point.norm(), &RADII_CM, &TEMPS_K)
     }
 
     fn abundance(&self, _point: &Vec3) -> f64 {
@@ -58,18 +34,14 @@ impl Model for Lime {
     }
 
     fn doppler(&self, _point: &Vec3) -> f64 {
-        200.0
+        2.0e4
     }
 
     fn velocity(&self, point: &Vec3) -> Vec3 {
-        let rmin = 0.1 * cc::astro::AU_SI;
-
-        let r = point.norm();
-
-        let r = if r > rmin { r } else { rmin };
-
+        let rmin = 0.1 * cc::astro::AU_CGS;
+        let r = point.norm().max(rmin);
         let free_fall_velocity =
-            (2.0 * cc::NEWTONIAN_CONSTANT_OF_GRAVITATION_SI * 1.989e30 / r).sqrt();
+            (2.0 * cc::NEWTONIAN_CONSTANT_OF_GRAVITATION_CGS * cc::astro::M_SUN_CGS / r).sqrt();
 
         Vec3::new(
             -point.x * free_fall_velocity / r,
@@ -80,23 +52,13 @@ impl Model for Lime {
 }
 
 fn main() -> Result<()> {
-    // Collect command line arguments
     let args: Vec<String> = env::args().skip(1).collect();
-
-    // Ensure that the user has provided a path to a TOML file
     if args.len() != 1 {
-        bail!("Usage: citrus <path-to-input-file>");
+        bail!("Usage: model <path-to-input-file>");
     }
 
-    let path = &args[0];
-
-    // Load the TOML file
-    let mut input_config = Config::from_path(path).expect("Failed to load config");
-
-    input_config.parse(&Lime)?;
-
-    dbg!("Loaded config: {:?}", &input_config);
-
-    engine::run(&mut input_config.parameters, &mut input_config.images, None)?;
+    let input_config = Config::from_path(&args[0])?;
+    let mut engine = Engine::new(Lime, input_config);
+    engine.run(None)?;
     Ok(())
 }
