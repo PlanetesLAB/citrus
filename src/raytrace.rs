@@ -1,10 +1,11 @@
 use std::array;
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::mem;
 use std::vec;
 
 use anyhow::Result;
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use codata as cc;
 use ndarray_linalg::{SVD, Solve};
 use planetes_ext::physics::Blackbody;
@@ -765,9 +766,10 @@ fn line_plane_intersect(
     grid: &Grid,
     x: &RVector,
     dx: &RVector,
-    ds: f64,
+    mut ds: f64,
     cutoff: f64,
 ) -> (f64, usize) {
+    let mut nposn = grid.id as usize;
     for i in 0..grid.num_neigh {
         let numerator = (grid.x[0] + grid.dir[i].x[0] / 2.0 - x[0]) * grid.dir[i].x[0]
             + (grid.x[1] + grid.dir[i].x[1] / 2.0 - x[1]) * grid.dir[i].x[1]
@@ -780,11 +782,12 @@ fn line_plane_intersect(
                 && newdist > cutoff
                 && let Some(neigh) = &grid.neigh[i]
             {
-                return (newdist, neigh.id as usize);
+                ds = newdist;
+                nposn = neigh.id as usize;
             }
         }
     }
-    (ds, 0)
+    (ds, nposn)
 }
 
 /// Evaluates the light intensity along a line of sight for a given image pixel.
@@ -1660,30 +1663,32 @@ fn get_2d_cells(rays: &[RayData], num_active_rays: usize) -> Result<Vec<Simplex>
 
     let qh = QhBuilder::default()
         .delaunay(true)
+        .project_delaunay(true)
         .scale_last(true)
         .triangulate(true)
-        .build_managed(N_DIMS, pt_array)
+        .build_managed(N_DIMS_2D, pt_array)
         .map_err(|e| anyhow!("Failed to build Qhull: {e:?}"))?;
 
-    let mut num_cells: usize = 0;
-    for facet in qh.all_facets() {
+    let mut facet_id_to_index = HashMap::new();
+    for facet in qh.facets() {
         if !facet.upper_delaunay() {
-            num_cells += 1;
+            let idx = facet_id_to_index.len();
+            facet_id_to_index.insert(facet.id() as usize, idx);
         }
     }
 
-    let mut simplices_2d: Vec<Simplex> = Vec::with_capacity(num_cells);
+    let num_cells = facet_id_to_index.len();
+    let mut simplices_2d: Vec<Simplex> = (0..num_cells)
+        .map(|id| Simplex {
+            id,
+            vertex: UVector::zeros(N_FACES_2D),
+            centres: RVector::zeros(N_DIMS_2D),
+            neigh: vec![None; N_FACES_2D],
+        })
+        .collect();
 
     let mut fi = 0;
-    for facet in qh.all_facets() {
-        if !facet.upper_delaunay() {
-            simplices_2d[fi].id = facet.id() as usize;
-            fi += 1;
-        }
-    }
-
-    let mut fi = 0;
-    for facet in qh.all_facets() {
+    for facet in qh.facets() {
         if !facet.upper_delaunay() {
             let neighbors = facet
                 .neighbors()
@@ -1692,50 +1697,36 @@ fn get_2d_cells(rays: &[RayData], num_active_rays: usize) -> Result<Vec<Simplex>
                 if neighbor.upper_delaunay() {
                     simplices_2d[fi].neigh[i] = None;
                 } else {
-                    let mut ffi = 0;
-                    let mut neighbor_not_found = true;
-                    while ffi < num_cells && neighbor_not_found {
-                        if simplices_2d[ffi].id == neighbor.id() as usize {
-                            simplices_2d[fi].neigh[i] = Some(ffi);
-                            neighbor_not_found = false;
-                        }
-                        ffi += 1;
-                    }
-                    if ffi >= num_cells && neighbor_not_found {
-                        bail!("Something went wrong with the Delaunay triangulation");
-                    }
+                    let &neigh_idx = facet_id_to_index
+                        .get(&(neighbor.id() as usize))
+                        .ok_or_else(|| {
+                            anyhow!("Something went wrong with the Delaunay triangulation")
+                        })?;
+                    simplices_2d[fi].neigh[i] = Some(neigh_idx);
                 }
             }
-            let mut i = 0;
             let vertices = facet
                 .vertices()
                 .ok_or_else(|| anyhow!("Failed to get vertices"))?;
-            for vertex in vertices.iter() {
-                let point_id_this = vertex.point_id(&qh);
-                match point_id_this {
-                    Ok(point_id_this) => {
-                        simplices_2d[fi].vertex[i] = point_id_this as usize;
-                        i += 1;
-                    }
-                    Err(_) => {
-                        bail!("Failed to get point ID");
-                    }
-                }
+            for (i, vertex) in vertices.iter().enumerate() {
+                let point_id_this = vertex
+                    .point_id(&qh)
+                    .map_err(|_| anyhow!("Failed to get point ID"))?;
+                simplices_2d[fi].vertex[i] = point_id_this as usize;
             }
             fi += 1;
         }
     }
 
-    for (isimplex_2d, simplex_2d) in simplices_2d.iter_mut().enumerate().take(num_cells) {
+    for simplex_2d in &mut simplices_2d {
         for di in 0..N_DIMS_2D {
             let mut sum = 0.0;
             for vi in 0..N_FACES_2D {
                 let id = simplex_2d.vertex[vi];
-                sum += pt_array_clone[id * N_DIMS + di];
+                sum += pt_array_clone[id * N_DIMS_2D + di];
             }
-            simplex_2d.centres[di] = sum / N_FACES_2D_INV;
+            simplex_2d.centres[di] = sum * N_FACES_2D_INV;
         }
-        simplex_2d.id = isimplex_2d;
     }
     Ok(simplices_2d)
 }
@@ -1961,7 +1952,7 @@ pub fn raytrace(
 
     if num_pixels_for_interp > 0 {
         let mut raster_cell_ids = UVector::zeros(img.pxls);
-        let mut raster_pixel_is_in_cells: Vec<bool> = Vec::with_capacity(img.pxls);
+        let mut raster_pixel_is_in_cells = vec![false; img.pxls];
         let mut grid_2d_coords = RVector::zeros(2 * rays.len());
         for (ri, _) in rays.iter().enumerate() {
             grid_2d_coords[ri * 2] = rays[ri].x;
@@ -1990,23 +1981,6 @@ pub fn raytrace(
             else {
                 continue;
             };
-            // let (entry_intersect_first_cell, chain_cell_ids, exit_intersects, len_chain_ptrs) =
-            //     match status {
-            //         RTCResult::Success {
-            //             entry_intersect_first_cell,
-            //             chain_cell_ids,
-            //             exit_intersects,
-            //             len_chain_ptrs,
-            //         } => (
-            //             entry_intersect_first_cell,
-            //             chain_cell_ids,
-            //             exit_intersects,
-            //             len_chain_ptrs,
-            //         ),
-            //         _ => {
-            //             continue;
-            //         }
-            //     };
             let mut start_yi = img.pxls; // default
             for yi in 0..img.pxls {
                 let delta_y = pixel_size * yi as f64;
@@ -2072,10 +2046,12 @@ mod tests {
 
     use crate::config::ParameterInput;
     use crate::engine::LamKap;
-    use crate::grid::Grid;
+    use crate::grid::{Grid, Point};
 
+    use super::RayData;
     use super::{
         calc_grid_cont_dust_opacity, calc_line_amp_erf, calc_line_amp_interp, calc_line_amp_sample,
+        get_2d_cells, line_plane_intersect,
     };
 
     #[test]
@@ -2131,5 +2107,78 @@ mod tests {
         let expected_dust = Blackbody::new(20.0).b_nu(freq);
         assert!(((gp[0].cont.knu - expected_knu) / expected_knu).abs() < 1e-12);
         assert!(((gp[0].cont.dust - expected_dust) / expected_dust).abs() < 1e-15);
+    }
+
+    #[test]
+    fn line_plane_intersect_picks_nearest_voronoi_face_or_keeps_current() {
+        let far_neigh = Grid {
+            id: 1,
+            x: vec![10.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let near_neigh = Grid {
+            id: 2,
+            x: vec![2.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let cell = Grid {
+            id: 7,
+            x: vec![0.0, 0.0, 0.0],
+            num_neigh: 2,
+            dir: vec![
+                Point {
+                    x: [10.0, 0.0, 0.0],
+                    xn: [1.0, 0.0, 0.0],
+                },
+                Point {
+                    x: [2.0, 0.0, 0.0],
+                    xn: [1.0, 0.0, 0.0],
+                },
+            ],
+            neigh: vec![Some(Box::new(far_neigh)), Some(Box::new(near_neigh))],
+            ..Default::default()
+        };
+
+        let x = RVector::from_vec(vec![0.0, 0.0, 0.0]);
+        let dx = RVector::from_vec(vec![1.0, 0.0, 0.0]);
+        let (ds, next) = line_plane_intersect(&cell, &x, &dx, 100.0, 1e-9);
+        assert!((ds - 1.0).abs() < 1e-15);
+        assert_eq!(next, 2);
+
+        // When no face lies within the remaining distance, stay in the current cell.
+        let (ds_short, stay) = line_plane_intersect(&cell, &x, &dx, 0.5, 1e-9);
+        assert!((ds_short - 0.5).abs() < 1e-15);
+        assert_eq!(stay, 7);
+    }
+
+    #[test]
+    fn get_2d_cells_triangulates_square_with_valid_centroids_and_neighbors() {
+        let coords = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)];
+        let rays: Vec<RayData> = coords
+            .iter()
+            .map(|&(x, y)| RayData {
+                x,
+                y,
+                intensity: RVector::zeros(1),
+                tau: RVector::zeros(1),
+                ppi: 0,
+                is_inside_image: true,
+            })
+            .collect();
+
+        let simplices = get_2d_cells(&rays, rays.len()).unwrap();
+        assert_eq!(simplices.len(), 4);
+
+        for (idx, simplex) in simplices.iter().enumerate() {
+            assert_eq!(simplex.id, idx);
+            let mean_x = simplex.vertex.iter().map(|&v| coords[v].0).sum::<f64>() / 3.0;
+            let mean_y = simplex.vertex.iter().map(|&v| coords[v].1).sum::<f64>() / 3.0;
+            assert!((simplex.centres[0] - mean_x).abs() < 1e-15);
+            assert!((simplex.centres[1] - mean_y).abs() < 1e-15);
+
+            for neigh in simplex.neigh.iter().flatten() {
+                assert!(simplices[*neigh].neigh.contains(&Some(idx)));
+            }
+        }
     }
 }
