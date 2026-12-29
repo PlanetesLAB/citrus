@@ -376,9 +376,7 @@ pub fn delaunay(
 ) -> Result<DelaunayResult> {
     let mut pt_array = Vec::with_capacity(num_points * N_DIMS);
     for gpi in gp.iter().take(num_points) {
-        for di in 0..N_DIMS {
-            pt_array.push(gpi.x[di]);
-        }
+        pt_array.extend_from_slice(&gpi.x[..N_DIMS]);
     }
 
     let qh = QhBuilder::default()
@@ -574,9 +572,7 @@ fn write_vtk_unstructured_points(gp: &[Grid], par: &ParameterInput) -> Result<()
     // pt_array contains the grid point locations in the format required by qhull.
     let mut pt_array = Vec::with_capacity(par.ncell * N_DIMS);
     for gpi in gp.iter().take(par.ncell) {
-        for di in 0..N_DIMS {
-            pt_array.push(gpi.x[di]);
-        }
+        pt_array.extend_from_slice(&gpi.x[..N_DIMS]);
     }
 
     let mut file = File::create(par.grid_file.as_ref().unwrap())?;
@@ -743,11 +739,12 @@ mod tests {
         for (idx, cell) in cells.iter().enumerate() {
             assert_eq!(cell.id, idx);
             let v = |i: usize| &gp[cell.vertex[i]].x;
-            let a = [v(1)[0] - v(0)[0], v(1)[1] - v(0)[1], v(1)[2] - v(0)[2]];
-            let b = [v(2)[0] - v(0)[0], v(2)[1] - v(0)[1], v(2)[2] - v(0)[2]];
-            let c = [v(3)[0] - v(0)[0], v(3)[1] - v(0)[1], v(3)[2] - v(0)[2]];
-            let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            let e1 = [v(1)[0] - v(0)[0], v(1)[1] - v(0)[1], v(1)[2] - v(0)[2]];
+            let e2 = [v(2)[0] - v(0)[0], v(2)[1] - v(0)[1], v(2)[2] - v(0)[2]];
+            let e3 = [v(3)[0] - v(0)[0], v(3)[1] - v(0)[1], v(3)[2] - v(0)[2]];
+            let det = e1[0] * (e2[1] * e3[2] - e2[2] * e3[1])
+                - e1[1] * (e2[0] * e3[2] - e2[2] * e3[0])
+                + e1[2] * (e2[0] * e3[1] - e2[1] * e3[0]);
             total_vol += det.abs() / 6.0;
             for neigh in cell.neigh.iter().flatten() {
                 assert!(cells[*neigh].neigh.contains(&Some(idx)));

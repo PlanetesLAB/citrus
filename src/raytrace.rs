@@ -578,8 +578,8 @@ fn follow_ray_through_cells(
     dir: &RVector,
     rtp: &RTPreparation,
 ) -> Result<RTCResult, RTCError> {
-    let num_faces = ndims + 1;
     const MAX_NUM_ENTRY_FACES: usize = 100;
+    let num_faces = ndims + 1;
 
     let mut num_entry_faces = 0;
     let mut entry_simplices = Vec::new();
@@ -587,8 +587,8 @@ fn follow_ray_through_cells(
     let mut entry_intersects = Vec::new();
 
     for (isimplex, simplex) in rtp.simplices.iter().enumerate() {
-        for fi in 0..num_faces {
-            if simplex.neigh[fi].is_none() {
+        for (fi, neigh) in simplex.neigh.iter().take(num_faces).enumerate() {
+            if neigh.is_none() {
                 let face = rtp.simplices[isimplex].extract_face(ndims, fi, &rtp.vertex_coords);
                 let mut intersect = face.intersect_line_with_face(x, dir);
                 intersect.fi = fi;
@@ -1224,16 +1224,11 @@ fn trace_ray_smooth(
                 let mut vvi = 0;
                 for vi in 0..vel_buffer.num_vertices {
                     let trial_gi = rtp.simplices[dci1].vertex[vi];
-                    let mut match_found = false;
-                    let mut fi = 0;
-                    for i in 0..N_VERT_PER_FACE {
-                        if trial_gi == gis[0][i] {
-                            match_found = true;
-                            fi = i;
-                            break;
-                        }
-                    }
-                    if match_found {
+                    if let Some(fi) = gis[0]
+                        .iter()
+                        .take(N_VERT_PER_FACE)
+                        .position(|&g| g == trial_gi)
+                    {
                         inter_cell_keys[ci].exited_face_ids[vvi] = fi;
                         vvi += 1;
                     } else {
@@ -1736,6 +1731,11 @@ fn prepare_raytrace(gp: &mut [Grid], par: &ParameterInput) -> Result<Option<RTPr
     }
 }
 
+/// Ray-traces an image across the 3D grid using either the Voronoi neighbor-hopping
+/// (`Legacy`) or Delaunay simplex-chain (`Modern`) algorithm.
+///
+/// # Errors
+/// Returns [`RTCError`] if dust opacity interpolation, triangulation, or cell traversal fails.
 pub fn raytrace(
     img: &mut ImageInput,
     gp: &mut [Grid],
@@ -1799,15 +1799,12 @@ pub fn raytrace(
     let local_cmb = Blackbody::new(constants::LOCAL_CMB_TEMP).b_nu(cmb_freq);
     calc_grid_cont_dust_opacity(gp, par, cmb_freq, lam_kap)?;
 
-    for ppi in 0..tot_n_img_pxls {
+    for pixel in img.pixel.iter_mut().take(tot_n_img_pxls) {
         for ichan in 0..img.nchan {
-            img.pixel[ppi].intense[ichan] = 0.0;
-            img.pixel[ppi].tau[ichan] = 0.0;
+            pixel.intense[ichan] = 0.0;
+            pixel.tau[ichan] = 0.0;
         }
-    }
-
-    for ppi in 0..tot_n_img_pxls {
-        img.pixel[ppi].num_rays = 0;
+        pixel.num_rays = 0;
     }
 
     let mut num_pts_in_annulus = 0;
@@ -1867,10 +1864,8 @@ pub fn raytrace(
         }
     }
 
-    let mut rtp_opt = prepare_raytrace(gp, par)?;
-    let rtp = rtp_opt
-        .as_mut()
-        .expect("RTPreparation missing for Modern algorithm");
+    let rtp_opt = prepare_raytrace(gp, par)?;
+    let rtp_ref = rtp_opt.as_ref();
 
     rays.par_iter_mut()
         .take(num_active_rays_internal)
@@ -1885,6 +1880,7 @@ pub fn raytrace(
                     trace_ray(ray, gp, img, par, mol_data)?;
                 }
                 RayTraceAlgorithm::Modern => {
+                    let rtp = rtp_ref.ok_or(RTCError::EmptyGrid)?;
                     trace_ray_smooth(ray, &mut gips, gp, img, par, mol_data, rtp)?;
                 }
             }
@@ -2004,9 +2000,9 @@ pub fn raytrace(
 
     let last_chan = if par.polarization { 0 } else { img.nchan };
 
-    for ppi in 0..tot_n_img_pxls {
+    for pixel in img.pixel.iter_mut().take(tot_n_img_pxls) {
         for ichan in 0..last_chan {
-            img.pixel[ppi].intense[ichan] += ((-img.pixel[ppi].tau[ichan]).exp() - 1.0) * local_cmb;
+            pixel.intense[ichan] += ((-pixel.tau[ichan]).exp() - 1.0) * local_cmb;
         }
     }
 

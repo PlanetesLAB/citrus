@@ -56,6 +56,10 @@ pub fn get_erf(x0: f64, x1: f64) -> f64 {
 ///
 /// Uses a natural cubic spline inside the table range and linear extrapolation
 /// in $\log_{10}$ space outside the endpoints.
+///
+/// # Errors
+/// Returns [`SplineError`] if `lam` and `kap` differ in length, have fewer than
+/// two points, or are not strictly ascending in wavelength.
 pub fn interpolate_kappa(freq: f64, lam: &RVecView, kap: &RVecView) -> Result<f64, SplineError> {
     let spline = match (lam.as_slice(), kap.as_slice()) {
         (Some(lam), Some(kap)) => CubicSpline::new(lam, kap)?,
@@ -64,7 +68,7 @@ pub fn interpolate_kappa(freq: f64, lam: &RVecView, kap: &RVecView) -> Result<f6
     let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / freq).log10();
     let kappa_log10 = spline
         .eval_with(loglam, Extrapolate::Linear)
-        .expect("linear extrapolation is infallible");
+        .unwrap_or(f64::NAN);
     Ok(10f64.powf(kappa_log10))
 }
 
@@ -118,7 +122,7 @@ pub fn progress_bar(progress: f64, width: usize) {
     );
 
     print!("\r{bar}");
-    io::stdout().flush().unwrap(); // Flush stdout to update the terminal
+    let _ = io::stdout().flush();
 }
 
 pub mod qrng {
@@ -152,6 +156,10 @@ pub mod qrng {
     impl std::error::Error for HaltonError {}
 
     impl Halton {
+        /// Constructs a `dimension`-dimensional Halton sequence generator.
+        ///
+        /// # Errors
+        /// Returns [`HaltonError::DimensionTooLarge`] if `dimension` is zero or exceeds `1229`.
         pub fn new(dimension: usize) -> Result<Self, HaltonError> {
             if dimension == 0 || dimension > PRIMES.len() {
                 return Err(HaltonError::DimensionTooLarge);

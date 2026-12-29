@@ -102,6 +102,11 @@ pub fn source_fn_cont(jnu: f64, alpha: f64, cont: &ContinuumLine) -> (f64, f64) 
     (jnu + cont.dust * cont.knu, alpha + cont.knu)
 }
 
+/// Computes polarized dust continuum emissivities for Stokes $(I, Q, U)$ and
+/// extinction coefficient $\alpha_\nu$.
+///
+/// # Errors
+/// Returns an error if the magnetic field projected onto the observer plane vanishes.
 pub fn source_fn_polarized(
     mag_field: &RVector,
     cont: &ContinuumLine,

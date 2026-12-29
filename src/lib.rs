@@ -1,28 +1,22 @@
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/PlanetesLAB/release-workflows/refs/heads/main/rustdoc-logo.jpg"
 )]
-//! This is the documentation for the `citrus`.
+//! Excitation and radiative transfer library for 3D unstructured meshes.
 //!
-//! is an excitation and radiation transfer code that can be used to predict line and continuum radiation
-//! from an astronomical source. The code uses unstructured 3D Delaunay grids for photon transport and
-//! accelerated Lambda Iteration for population calculations.
+//! `citrus` predicts molecular/atomic spectral line and dust continuum
+//! radiation from astronomical sources using 3D unstructured Delaunay/Voronoi
+//! grids and accelerated Lambda iteration.
 //!
-//! For a detailed theoretical description of the code, please read the [book](https://books.planeteslab.org/citrus/).
+//! For a detailed theoretical description, see the [book](https://books.planeteslab.org/citrus/).
 
+#![allow(clippy::doc_markdown)]
 #![allow(clippy::struct_excessive_bools)]
+#![allow(clippy::too_many_lines)]
+#![allow(clippy::similar_names)]
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_possible_wrap)]
 #![allow(clippy::cast_sign_loss)]
-#![allow(clippy::too_many_lines)]
-#![allow(clippy::similar_names)]
-#![allow(clippy::excessive_precision)]
-#![allow(clippy::missing_errors_doc)]
-#![allow(clippy::doc_markdown)]
-#![allow(clippy::needless_range_loop)]
-#![allow(clippy::items_after_statements)]
 #![allow(clippy::cast_precision_loss)]
-#![allow(clippy::missing_panics_doc)]
-#![allow(clippy::many_single_char_names)]
 
 pub mod collparts;
 pub mod config;
