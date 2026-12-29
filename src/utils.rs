@@ -2,15 +2,14 @@ use std::f64::consts::PI;
 use std::io;
 use std::io::Write;
 
-use anyhow::Result;
 use codata as cc;
+use planetes_ext::interp::CubicSpline;
+use planetes_ext::interp::{Extrapolate, SplineError};
 use planetes_ext::physics::Blackbody;
 use planetes_ext::types::{RVecView, RVector};
 use statrs::function::erf::erf;
 
 use crate::config::ParameterInput;
-
-use self::interp::{CubicSpline, SplineError};
 
 /// The source function `S` is defined as `j_nu/alpha`, which is clearly not
 /// defined for `alpha==0`. However `S` is used in the algorithm only in the
@@ -58,25 +57,14 @@ pub fn get_erf(x0: f64, x1: f64) -> f64 {
 /// Uses a natural cubic spline inside the table range and linear extrapolation
 /// in $\log_{10}$ space outside the endpoints.
 pub fn interpolate_kappa(freq: f64, lam: &RVecView, kap: &RVecView) -> Result<f64, SplineError> {
-    if lam.len() != kap.len() {
-        return Err(SplineError::DifferentLengths);
-    }
-
-    let spline = CubicSpline::new(lam, kap)?;
-
-    let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / freq).log10();
-
-    let n_entries = lam.len();
-    let kappa_log10 = if loglam < lam[0] {
-        kap[0] + (loglam - lam[0]) * (kap[1] - kap[0]) / (lam[1] - lam[0])
-    } else if loglam > lam[n_entries - 1] {
-        kap[n_entries - 2]
-            + (loglam - lam[n_entries - 2]) * (kap[n_entries - 1] - kap[n_entries - 2])
-                / (lam[n_entries - 1] - lam[n_entries - 2])
-    } else {
-        spline.interpolate(loglam)?
+    let spline = match (lam.as_slice(), kap.as_slice()) {
+        (Some(lam), Some(kap)) => CubicSpline::new(lam, kap)?,
+        _ => CubicSpline::new(&lam.to_vec(), &kap.to_vec())?,
     };
-
+    let loglam = (cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / freq).log10();
+    let kappa_log10 = spline
+        .eval_with(loglam, Extrapolate::Linear)
+        .expect("linear extrapolation is infallible");
     Ok(10f64.powf(kappa_log10))
 }
 
@@ -131,177 +119,6 @@ pub fn progress_bar(progress: f64, width: usize) {
 
     print!("\r{bar}");
     io::stdout().flush().unwrap(); // Flush stdout to update the terminal
-}
-
-pub mod interp {
-    use anyhow::Result;
-
-    use planetes_ext::types::{RVecView, RVector};
-
-    pub struct CubicSpline {
-        x: RVector,
-        y: RVector,
-        // Second derivatives at each point
-        y2: RVector,
-    }
-
-    impl CubicSpline {
-        /// Create a new cubic spline interpolator
-        pub fn new(x: &RVecView, y: &RVecView) -> Result<Self, SplineError> {
-            if x.len() != y.len() {
-                return Err(SplineError::DifferentLengths);
-            }
-            if x.len() < 2 {
-                return Err(SplineError::InsufficientPoints);
-            }
-
-            // Check that x is sorted in ascending order
-            for i in 1..x.len() {
-                if x[i] <= x[i - 1] {
-                    return Err(SplineError::UnsortedPoints);
-                }
-            }
-
-            let n = x.len();
-            let mut y2 = RVector::zeros(n);
-
-            // This computes the second derivatives needed for the spline
-            // Natural spline conditions: y''(x[0]) = y''(x[n-1]) = 0
-            let mut u = vec![0.0; n - 1];
-
-            // Decomposition loop of the tridiagonal algorithm
-            for i in 1..n - 1 {
-                let sig = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1]);
-                let p = sig * y2[i - 1] + 2.0;
-                // Check for numerical stability
-                if p.abs() < f64::EPSILON {
-                    return Err(SplineError::NumericalError);
-                }
-                y2[i] = (sig - 1.0) / p;
-                u[i] =
-                    (y[i + 1] - y[i]) / (x[i + 1] - x[i]) - (y[i] - y[i - 1]) / (x[i] - x[i - 1]);
-                u[i] = (6.0 * u[i] / (x[i + 1] - x[i - 1]) - sig * u[i - 1]) / p;
-            }
-
-            // Back-substitution loop of the tridiagonal algorithm
-            for i in (0..n - 1).rev() {
-                y2[i] = y2[i] * y2[i + 1] + u[i];
-            }
-
-            Ok(CubicSpline {
-                x: x.to_owned(),
-                y: y.to_owned(),
-                y2,
-            })
-        }
-
-        /// Interpolate at the given x value
-        pub fn interpolate(&self, x: f64) -> Result<f64, SplineError> {
-            // Find the right interval using binary search
-            let n = self.x.len();
-
-            // Handle out-of-bounds
-            if x < self.x[0] || x > self.x[n - 1] {
-                return Err(SplineError::OutOfBounds);
-            }
-
-            // Binary search to find the right interval
-            let mut low = 0;
-            let mut high = n - 1;
-
-            while high - low > 1 {
-                let mid = usize::midpoint(high, low);
-                if self.x[mid] > x {
-                    high = mid;
-                } else {
-                    low = mid;
-                }
-            }
-
-            // Now x is between self.x[low] and self.x[high]
-            let h = self.x[high] - self.x[low];
-            if h == 0.0 {
-                return Err(SplineError::PointsTooClose);
-            }
-
-            // Cubic spline polynomial evaluation
-            let a = (self.x[high] - x) / h;
-            let b = (x - self.x[low]) / h;
-
-            // Evaluate the spline polynomial
-            let y = a * self.y[low]
-                + b * self.y[high]
-                + ((a * a * a - a) * self.y2[low] + (b * b * b - b) * self.y2[high]) * (h * h)
-                    / 6.0;
-
-            Ok(y)
-        }
-
-        /// Evaluate the spline with extrapolation outside bounds
-        /// This is a special method to handle cases where x is outside the range
-        pub fn eval_with_extrapolation(&self, x: f64) -> Result<f64, SplineError> {
-            let n = self.x.len();
-
-            // Handle in-bounds case
-            if x >= self.x[0] && x <= self.x[n - 1] {
-                return self.interpolate(x);
-            }
-
-            // If we're out of bounds, use linear extrapolation
-            if x < self.x[0] {
-                // Linear extrapolation below range using the first two points
-                let slope = (self.y[1] - self.y[0]) / (self.x[1] - self.x[0]);
-                Ok(self.y[0] + slope * (x - self.x[0]))
-            } else {
-                // Linear extrapolation above range using the last two points
-                let slope = (self.y[n - 1] - self.y[n - 2]) / (self.x[n - 1] - self.x[n - 2]);
-                Ok(self.y[n - 1] + slope * (x - self.x[n - 1]))
-            }
-        }
-    }
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum SplineError {
-        /// Input arrays have different lengths
-        DifferentLengths,
-        /// Not enough points provided for interpolation
-        InsufficientPoints,
-        /// Input x values must be in strictly ascending order
-        UnsortedPoints,
-        /// Interpolation requested outside range of input data
-        OutOfBounds,
-        /// Points in the input data are too close together
-        PointsTooClose,
-        /// Numerical instability detected during calculation
-        NumericalError,
-    }
-
-    impl std::fmt::Display for SplineError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                SplineError::DifferentLengths => {
-                    write!(f, "Input arrays must have the same length")
-                }
-                SplineError::InsufficientPoints => {
-                    write!(f, "Need at least two points for interpolation")
-                }
-                SplineError::UnsortedPoints => {
-                    write!(f, "Input x values must be in strictly ascending order")
-                }
-                SplineError::OutOfBounds => write!(f, "Interpolation x value out of bounds"),
-                SplineError::PointsTooClose => write!(f, "Interpolation points too close"),
-                SplineError::NumericalError => write!(f, "Numerical error during computation"),
-            }
-        }
-    }
-
-    impl std::error::Error for SplineError {}
-
-    /// Create a new cubic spline from slices (for easier interop with C-like code)
-    pub fn cubic_spline_from_slices(x: &[f64], y: &[f64]) -> Result<CubicSpline, SplineError> {
-        let x_view = RVecView::from(x);
-        let y_view = RVecView::from(y);
-        CubicSpline::new(&x_view, &y_view)
-    }
 }
 
 pub mod qrng {
