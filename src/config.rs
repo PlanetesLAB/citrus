@@ -1,3 +1,4 @@
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::fs;
 use std::path::Path;
 
@@ -5,15 +6,11 @@ use anyhow::Result;
 use anyhow::bail;
 use codata as cc;
 use ndarray::array;
-use planetes_ext::types::Vec3;
-use planetes_ext::types::{RMatrix, RVector};
-use rand::RngExt;
-use rand::SeedableRng;
+use planetes_ext::types::{RMatrix, RVector, Vec3};
 use rand::rngs::StdRng;
-use serde::Deserialize;
-use serde::Deserializer;
+use rand::{RngExt, SeedableRng};
+use serde::{Deserialize, Deserializer};
 
-use crate::collparts::MolData;
 use crate::constants;
 use crate::constants::N_DIMS;
 use crate::lines::Spec;
@@ -26,7 +23,7 @@ use crate::models::Model;
 /// citrus with previously calculated populations. In that case, none of the
 /// non-optional parameters are required.
 #[derive(Deserialize, Debug)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct ParameterInput {
     /// This value sets the outer radius of the computational domain.
     ///
@@ -336,7 +333,7 @@ impl Default for ParameterInput {
         ParameterInput {
             radius: 0.0,
             min_scale: 0.0,
-            cmb_temp: constants::LOCAL_CMB_TEMP_SI,
+            cmb_temp: constants::LOCAL_CMB_TEMP,
             n_sink_points: 0,
             p_intensity: 0,
             enable_line_blending: false,
@@ -589,7 +586,7 @@ pub enum RayTraceAlgorithm {
 
 /// The [`Image`] struct represents the configuration for an image to be generated.
 #[derive(Deserialize, Debug)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct ImageInput {
     pub nchan: usize,
     pub trans: Option<usize>,
@@ -791,6 +788,7 @@ pub enum ParamError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub parameters: ParameterInput,
     pub images: Vec<ImageInput>,
@@ -824,45 +822,29 @@ impl Config {
         self.parameters.use_abun = true;
 
         if self.parameters.grid_in_file.is_none() {
-            assert!(
-                self.parameters.radius > 0.0,
-                "Radius must be positive and non-zero."
-            );
-            assert!(
-                self.parameters.min_scale > 0.0,
-                "Minimum scale must be positive and non-zero."
-            );
-            assert!(
-                self.parameters.p_intensity > 0,
-                "Number of intensity points must be positive and non-zero."
-            );
-            assert!(
-                self.parameters.n_sink_points > 0,
-                "Number of sink points must be positive and non-zero."
-            );
+            if self.parameters.radius <= 0.0 {
+                bail!("Radius must be positive and non-zero.");
+            }
+            if self.parameters.min_scale <= 0.0 {
+                bail!("Minimum scale must be positive and non-zero.");
+            }
+            if self.parameters.p_intensity == 0 {
+                bail!("Number of intensity points must be positive and non-zero.");
+            }
+            if self.parameters.n_sink_points == 0 {
+                bail!("Number of sink points must be positive and non-zero.");
+            }
         }
 
         self.parameters.grid_density_global_max = 1.0;
-        self.parameters.n_densities = 0;
+        self.parameters.n_species = self.parameters.mol_data_files.len();
+        self.parameters.n_densities = self.parameters.collisional_partner_ids.len().max(1);
 
-        if self.parameters.grid_in_file.is_none() {
+        if self.parameters.grid_in_file.is_some() {
             // Read the grid file in FITS format
             // TODO: Currently not implemented
             todo!()
         }
-
-        if self.parameters.n_densities == 0 {
-            // This means the FITS file read above did not return any density values,
-            // In this case the default density function will not suffice.
-            // It is not straightforward to check if the user type that will implement
-            // the [`Model`] trait is using the default density function or did they
-            // override it with their own due to lack of runtime reflection in Rust.
-            // Therefore for now my plan is to leave this part as a TODO.
-            todo!()
-        }
-
-        // Not sure this is needed?
-        self.parameters.grid_density_global_max = 1.0;
 
         let mut temp_point_density = model.grid_density(&self.parameters, &r);
 
@@ -880,37 +862,18 @@ impl Config {
         {
             r = self.parameters.min_scale * Vec3::one();
             temp_point_density = model.grid_density(&self.parameters, &r);
-
-            if !temp_point_density.is_infinite()
-                && !temp_point_density.is_nan()
-                && temp_point_density > 0.0
-            {
+            if temp_point_density.is_finite() && temp_point_density > 0.0 {
                 self.parameters.grid_density_global_max = temp_point_density;
             } else {
-                // Hmm ok, let's try a spread of random locations
-                let mut rand_gen = if true {
-                    // Use fixed seed for reproducibility
-                    // Note: SeedableRng::seed_from_u64 takes a u64 seed
-                    StdRng::seed_from_u64(140_978)
-                } else {
-                    let mut thread_rng = rand::rng();
-                    // Seed from the system's entropy source for non-reproducible randomness
-                    // StdRng::from_entropy is a good way to get a random seed
-                    StdRng::from_rng(&mut thread_rng)
-                };
-                println!("Random number generator initialized.");
+                let mut rand_gen = StdRng::seed_from_u64(140_978);
                 let mut found_good_value = false;
                 for _ in 0..100 {
-                    // TODO: Better way to do this?
                     r.x = rand_gen.random_range(-self.parameters.radius..self.parameters.radius);
                     r.y = rand_gen.random_range(-self.parameters.radius..self.parameters.radius);
                     r.z = rand_gen.random_range(-self.parameters.radius..self.parameters.radius);
 
                     temp_point_density = model.grid_density(&self.parameters, &r);
-                    if !temp_point_density.is_infinite()
-                        && !temp_point_density.is_nan()
-                        && temp_point_density > 0.0
-                    {
+                    if temp_point_density.is_finite() && temp_point_density > 0.0 {
                         found_good_value = true;
                         break;
                     }
@@ -923,10 +886,11 @@ impl Config {
                 } else if let SamplingAlgorithm::Modern(grid_density_maxima) =
                     &self.parameters.sampling_algorithm
                 {
-                    assert!(
-                        !grid_density_maxima.is_empty(),
-                        "Could not find a non-pathological grid density value, and no grid density maxima were provided to guide the sampling algorithm."
-                    );
+                    if grid_density_maxima.is_empty() {
+                        bail!(
+                            "Could not find a non-pathological grid density value, and no grid density maxima were provided to guide the sampling algorithm."
+                        );
+                    }
 
                     for m in grid_density_maxima {
                         if m.value > self.parameters.grid_density_global_max {
@@ -934,17 +898,20 @@ impl Config {
                         }
                     }
                 } else {
-                    panic!(
+                    bail!(
                         "Grid density maxima only supported for Modern sampling algorithm. Could not find a non-pathological grid density value."
                     );
                 }
             }
         }
 
-        for i in 0..constants::NUM_OF_GRID_STAGES {
-            if !self.parameters.grid_out_files[i].is_empty() {
-                self.parameters.write_grid_at_stage[i] = true;
-            }
+        for (flag, file) in self
+            .parameters
+            .write_grid_at_stage
+            .iter_mut()
+            .zip(&self.parameters.grid_out_files)
+        {
+            *flag = !file.is_empty();
         }
 
         /*
@@ -970,52 +937,34 @@ impl Config {
 
         // Allocate pixel space and parse image information
         for (i, image) in self.images.iter_mut().enumerate() {
-            if image.nchan == 0 && image.vel_res < 0.0 {
-                // User has set neither `nchan` nor `vel_res`
-                // One of the two are required for a line image
-                // Therefore, we assume continuum image
+            if image.nchan == 0 && image.vel_res <= 0.0 {
+                // Neither `nchan` nor `vel_res` set -> continuum image.
                 if self.parameters.polarization {
                     image.nchan = 3;
                 } else {
                     image.nchan = 1;
                 }
-                assert!(
-                    image.freq != 0.0,
-                    "You must set a frequency for continuum image."
-                );
+                if image.freq <= 0.0 {
+                    bail!("You must set a positive frequency for a continuum image.");
+                }
                 if image.trans.is_some() || image.bandwidth > 0.0 {
                     eprintln!(
                         "Transition number and bandwidth are not relevant for a continuum image. They will be ignored."
                     );
-                    image.do_line = false;
                 }
+                image.do_line = false;
             } else {
-                // User has set either `nchan` or `vel_res`
-                // Therefore, we assume line image
-
-                /*
-                For a valid line image, the user must set one of the following pairs:
-                bandwidth, velres (if they also set nchan, this is overwritten)
-                bandwidth, nchan (if they also set velres, this is overwritten)
-                velres, nchan (if they also set bandwidth, this is overwritten)
-
-                The presence of one of these combinations at least is checked here, although the
-                actual calculation is done in raytrace(), because it depends on moldata info
-                which we have not yet got.
-                */
+                // Either `nchan` or `vel_res` set -> line image.
                 if image.bandwidth > 0.0 && image.vel_res > 0.0 {
                     if image.nchan > 0 {
                         eprintln!(
                             "As image had both bandwidth and velres set, nchan will be overwritten."
                         );
                     }
-                } else if image.nchan == 0 || image.bandwidth <= 0.0 && image.vel_res <= 0.0 {
-                    panic!("You must set either nchan, bandwidth, or velres for a line image.");
+                } else if image.nchan == 0 || (image.bandwidth <= 0.0 && image.vel_res <= 0.0) {
+                    bail!("You must set either nchan, bandwidth, or velres for a line image.");
                 }
-                // Check that we have keywords which allow us to calculate the image
-                // frequency (if necessary) after reading in the moldata file:
                 if image.trans.is_some() {
-                    // User has set of `trans`, posssibly also `freq`
                     if image.freq > 0.0 {
                         eprintln!(
                             "Ignoring user-set frequency since transition number is set. The frequency will be calculated from the molecular data file."
@@ -1029,15 +978,14 @@ impl Config {
                         eprintln!("{msg}");
                         image.mol_i = 0;
                     }
-                } else if image.freq < 0.0 {
-                    // User has not set `trans`, nor `freq`
+                } else if image.freq <= 0.0 {
                     bail!(
-                        "You must either set `trans` or `freq` for a line image (and optionally the `mol_i`"
+                        "You must either set `trans` or `freq` for a line image (and optionally `mol_i`)."
                     );
-                } // else user has set `freq`
+                }
                 image.do_line = true;
-            } // End of check for line or continuum image
-            if image.img_res < 0.0 {
+            }
+            if image.img_res <= 0.0 {
                 bail!("You must set image resolution.");
             }
             if image.pxls == 0 {
@@ -1047,101 +995,15 @@ impl Config {
                 bail!("You must set distance to source.");
             }
             image.img_res = (image.img_res / 3600.0).to_radians();
-            image.pixel = {
-                let mut v = Vec::with_capacity(image.pxls * image.pxls);
-                for _ in 0..(image.pxls * image.pxls) {
-                    v.push(Spec::default());
-                }
-                v
-            };
-            for spec in &mut image.pixel {
-                spec.intense = RVector::zeros(image.nchan);
-                spec.tau = RVector::zeros(image.nchan);
-            }
+            image.pixel = (0..(image.pxls * image.pxls))
+                .map(|_| Spec {
+                    intense: RVector::zeros(image.nchan),
+                    tau: RVector::zeros(image.nchan),
+                    ..Default::default()
+                })
+                .collect();
 
-            // Calculate the rotation matrix
-            /*
-            The image rotation matrix is used within traceray() to transform the coordinates
-            of a vector (actually two vectors - the ray direction and its starting point) as
-            initially specified in the observer-anchored frame into the coordinate frame of
-            the model. In linear algebra terms, the model-frame vector v_mod is related to
-            the vector v_obs as expressed in observer- (or image-) frame coordinates via the
-            image rotation matrix R by
-
-                v_mod = R * v_obs,				1
-
-            the multiplication being the usual matrix-vector style. Note that the ith row of
-            R is the ith axis of the model frame with coordinate values expressed in terms
-            of the observer frame.
-
-            The matrix R can be broken into a sequence of several (3 at least are needed for
-            full degrees of freedom) simpler rotations. Since these constituent rotations
-            are usually easier to conceive in terms of rotations of the model in the
-            observer framework, it is convenient to invert equation (1) to give
-
-                v_obs = R^T * v_mod,			2
-
-            where ^T here denotes transpose. Supposing now we rotate the model in a sequence
-            R_3^T followed by R_2^T followed by R_1^T, equation (2) can be expanded to give
-
-                v_obs = R_1^T * R_2^T * R_3^T * v_mod.	3
-
-            Inverting everything to return to the format of equation (1), which is what we
-            need, we find
-
-                v_mod = R_3 * R_2 * R_1 * v_obs.		4
-
-            citrus provides two different schemes of {R_1, R_2, R_3}: {PA, phi, theta} and
-            {PA, inclination, azimuth}. As an example, consider phi, which is a rotation of
-            the model from the observer Z axis towards the X. The matching obs->mod rotation
-            matrix is therefore
-
-                        ( cos(ph)  0  -sin(ph) )
-                        (                      )
-                R_phi = (    0     0     1     ).
-                        (                      )
-                        ( sin(ph)  0   cos(ph) )
-
-                */
-            let do_theta_phi = image.inclination < -900.0
-                || image.azimuth < -900.0
-                || image.position_angle < -900.0;
-            if do_theta_phi {
-                // For the present position angle is not implemented
-                // for the theta/phi scheme, so we will just load the
-                // the identity matrix
-                image.rotation_matrix = RMatrix::eye(3);
-            } else {
-                // Load position angle matrix
-                let cos_pa = image.position_angle.cos();
-                let sin_pa = image.position_angle.sin();
-                image.rotation_matrix = array![
-                    [cos_pa, -sin_pa, 0.0],
-                    [sin_pa, cos_pa, 0.0],
-                    [0.0, 0.0, 1.0]
-                ];
-            }
-            let aux_rotation_matrix = if do_theta_phi {
-                // Load phi rotation matrix R_phi
-                let cos_phi = image.phi.cos();
-                let sin_phi = image.phi.sin();
-                array![
-                    [cos_phi, 0.0, -sin_phi],
-                    [0.0, 1.0, 0.0],
-                    [sin_phi, 0.0, cos_phi]
-                ]
-            } else {
-                // Load inclination matrix R_incl
-                let cos_incl = (image.inclination + std::f64::consts::PI).cos();
-                let sin_incl = (image.inclination + std::f64::consts::PI).sin();
-                array![
-                    [cos_incl, 0.0, -sin_incl],
-                    [0.0, 1.0, 0.0],
-                    [sin_incl, 0.0, cos_incl]
-                ]
-            };
-            // Multiply the two matrices
-            let _temp_matrix = image.rotation_matrix.dot(&aux_rotation_matrix);
+            image.rotation_matrix = compute_rotation_matrix(image);
         }
 
         self.parameters.n_line_images = 0;
@@ -1201,37 +1063,161 @@ impl Config {
             }
         }
 
-        let _mol_data: Option<MolData> = if self.parameters.n_species > 0 {
-            // defaults::mol_data(self.parameters.n_species)
-            todo!()
-        } else {
-            None
-        };
-
-        let _density_power = if self.parameters.sampling_algorithm.is_legacy() {
-            constants::DENSITY_EXP
-        } else {
-            constants::TREE_EXP
-        };
-
         Ok(())
     }
 }
 
-/// Deserialize a value in astronomical units (AU) to SI units (meters).
+/// Computes the observer-to-model rotation matrix $R = R_3 R_2 R_1$ such that
+/// $\mathbf{v}_{\mathrm{mod}} = R \mathbf{v}_{\mathrm{obs}}$.
+fn compute_rotation_matrix(image: &ImageInput) -> RMatrix {
+    let do_theta_phi =
+        image.inclination < -900.0 || image.azimuth < -900.0 || image.position_angle < -900.0;
+    let r1 = if do_theta_phi {
+        RMatrix::eye(3)
+    } else {
+        let (sin_pa, cos_pa) = image.position_angle.sin_cos();
+        array![
+            [cos_pa, -sin_pa, 0.0],
+            [sin_pa, cos_pa, 0.0],
+            [0.0, 0.0, 1.0]
+        ]
+    };
+    let r2 = if do_theta_phi {
+        let (sin_phi, cos_phi) = image.phi.sin_cos();
+        array![
+            [cos_phi, 0.0, -sin_phi],
+            [0.0, 1.0, 0.0],
+            [sin_phi, 0.0, cos_phi]
+        ]
+    } else {
+        let (sin_incl, cos_incl) = (image.inclination + PI).sin_cos();
+        array![
+            [cos_incl, 0.0, -sin_incl],
+            [0.0, 1.0, 0.0],
+            [sin_incl, 0.0, cos_incl]
+        ]
+    };
+    let r3 = if do_theta_phi {
+        let (sin_theta, cos_theta) = image.theta.sin_cos();
+        array![
+            [1.0, 0.0, 0.0],
+            [0.0, cos_theta, sin_theta],
+            [0.0, -sin_theta, cos_theta]
+        ]
+    } else {
+        let (sin_az, cos_az) = (image.azimuth + FRAC_PI_2).sin_cos();
+        array![
+            [cos_az, -sin_az, 0.0],
+            [sin_az, cos_az, 0.0],
+            [0.0, 0.0, 1.0]
+        ]
+    };
+    r3.dot(&r2.dot(&r1))
+}
+
+/// Deserialize a value in astronomical units (AU) to CGS ($\mathrm{cm}$).
 fn from_au<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: Deserializer<'de>,
 {
     let val = f64::deserialize(deserializer)?;
-    Ok(val * cc::astro::AU_SI)
+    Ok(val * cc::astro::AU_CGS)
 }
 
-/// Deserialize a value in parsecs (pc) to SI units (meters).
+/// Deserialize a value in parsecs (pc) to CGS ($\mathrm{cm}$).
 fn from_parsec<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: Deserializer<'de>,
 {
     let val = f64::deserialize(deserializer)?;
-    Ok(val * cc::astro::PC_SI)
+    Ok(val * cc::astro::PC_CGS)
+}
+
+#[cfg(test)]
+mod tests {
+    use codata as cc;
+    use planetes_ext::types::{RMatrix, Vec3};
+
+    use crate::models::Model;
+
+    use super::compute_rotation_matrix;
+    use super::{Config, ImageInput};
+
+    struct UniformModel;
+
+    impl Model for UniformModel {
+        fn density(&self, _point: &Vec3) -> f64 {
+            1e4
+        }
+    }
+
+    #[test]
+    fn compute_rotation_matrix_is_proper_orthogonal_in_both_schemes() {
+        let eye = RMatrix::eye(3);
+
+        let incl_scheme = ImageInput {
+            position_angle: 0.4,
+            inclination: 0.7,
+            azimuth: 1.1,
+            ..Default::default()
+        };
+        let r_incl = compute_rotation_matrix(&incl_scheme);
+        let prod = r_incl.t().dot(&r_incl);
+        for ((i, j), &val) in prod.indexed_iter() {
+            assert!((val - eye[[i, j]]).abs() < 1e-14);
+        }
+
+        let theta_phi_scheme = ImageInput {
+            inclination: -999.0,
+            azimuth: -999.0,
+            position_angle: -999.0,
+            theta: 0.6,
+            phi: 1.2,
+            ..Default::default()
+        };
+        let r_tp = compute_rotation_matrix(&theta_phi_scheme);
+        let prod_tp = r_tp.t().dot(&r_tp);
+        for ((i, j), &val) in prod_tp.indexed_iter() {
+            assert!((val - eye[[i, j]]).abs() < 1e-14);
+        }
+
+        // With theta = phi = 0, R = I.
+        let identity_tp = ImageInput {
+            inclination: -999.0,
+            azimuth: -999.0,
+            position_angle: -999.0,
+            theta: 0.0,
+            phi: 0.0,
+            ..Default::default()
+        };
+        let r_id = compute_rotation_matrix(&identity_tp);
+        for ((i, j), &val) in r_id.indexed_iter() {
+            assert!((val - eye[[i, j]]).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn config_loads_and_parses_example_toml_in_cgs() {
+        let path = format!("{}/examples/input.toml", env!("CARGO_MANIFEST_DIR"));
+        let mut config = Config::from_path(&path).unwrap();
+        assert!((config.parameters.radius - 2000.0 * cc::astro::AU_CGS).abs() < 1e-3);
+        assert!((config.images[0].distance - 140.0 * cc::astro::PC_CGS).abs() < 1e-3);
+        assert_eq!(
+            config.parameters.dust_file.as_deref(),
+            Some("jena_thin_e6.tab")
+        );
+
+        config.parse(&UniformModel).unwrap();
+        assert_eq!(config.parameters.n_species, 1);
+        assert_eq!(config.parameters.n_densities, 1);
+        assert_eq!(config.parameters.n_line_images, 1);
+        assert_eq!(config.parameters.n_cont_images, 0);
+        assert!(config.parameters.grid_density_global_max > 0.0);
+    }
+
+    #[test]
+    fn config_rejects_unknown_toml_keys() {
+        let bad_toml = "[parameters]\nunknown_key = 1\nimages = []\n";
+        assert!(toml::from_str::<Config>(bad_toml).is_err());
+    }
 }

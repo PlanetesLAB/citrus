@@ -1796,7 +1796,7 @@ pub fn raytrace(
         img.freq
     };
 
-    let local_cmb = Blackbody::new(constants::LOCAL_CMB_TEMP_SI).b_nu(cmb_freq);
+    let local_cmb = Blackbody::new(constants::LOCAL_CMB_TEMP).b_nu(cmb_freq);
     calc_grid_cont_dust_opacity(gp, par, cmb_freq, lam_kap)?;
 
     for ppi in 0..tot_n_img_pxls {

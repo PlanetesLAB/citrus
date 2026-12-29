@@ -1,6 +1,6 @@
-/// Local mean Cosmic Microwave Background (CMB) temperature in kelvin
-/// Temperature value from Fixsen (2009): 2.72548 K
-pub const LOCAL_CMB_TEMP_SI: f64 = 2.72548;
+/// Local mean Cosmic Microwave Background (CMB) temperature in $\mathrm{K}$
+/// (Fixsen 2009: $2.72548\,\mathrm{K}$).
+pub const LOCAL_CMB_TEMP: f64 = 2.72548;
 
 /// Typical Interstellar Medium (ISM) density in particles per cubic centimeter
 /// A typical value for the ISM is 1000 particles/cm³
