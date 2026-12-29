@@ -1,6 +1,6 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::mem;
 
 use anyhow::Result;
 use anyhow::{anyhow, bail};
@@ -32,7 +32,7 @@ pub struct Grid {
     pub v3: RVector,
     pub num_neigh: usize,
     pub dir: Vec<Point>,
-    pub neigh: Vec<Option<Box<Grid>>>,
+    pub neigh: Vec<usize>,
     pub w: RVector,
     pub sink: bool,
     pub nphot: i64,
@@ -48,6 +48,8 @@ pub struct Grid {
 impl Grid {
     fn new() -> Self {
         Grid {
+            x: vec![0.0; N_DIMS],
+            vel: RVector::zeros(N_DIMS),
             t: [-1.0; 2],
             id: -1,
             ..Default::default()
@@ -57,10 +59,8 @@ impl Grid {
 
 #[derive(Default)]
 pub struct Cell {
-    pub vertex: [Option<Box<Grid>>; N_DIMS + 1],
-    // CHANGED: Use index (usize) instead of Box<Cell> for neighbor references.
-    // This resolves the borrow checking/lifetime/reallocation issues.
-    pub neigh: [Option<usize>; N_DIMS * 2],
+    pub vertex: [usize; N_DIMS + 1],
+    pub neigh: [Option<usize>; N_DIMS + 1],
     pub id: usize,
     pub centre: [f64; N_DIMS],
 }
@@ -127,7 +127,7 @@ pub fn set_default_grid(num_points: usize, num_species: usize) -> Vec<Grid> {
 ///
 /// # Errors
 /// This function may fail if the configuration is invalid.
-pub fn pre_define(par: &mut ParameterInput, gp: &mut Vec<Grid>) -> Result<()> {
+pub fn pre_define(par: &mut ParameterInput, gp: &mut [Grid]) -> Result<()> {
     let mut rand_gen = if true {
         // Use fixed seed for reproducibility
         // Note: SeedableRng::seed_from_u64 takes a u64 seed
@@ -258,8 +258,8 @@ pub fn pre_define(par: &mut ParameterInput, gp: &mut Vec<Grid>) -> Result<()> {
      */
 
     let n_extra_sinks = reorder_grid(gp, par.ncell);
-    par.p_intensity -= n_extra_sinks as usize;
-    par.p_intensity += n_extra_sinks as usize;
+    par.p_intensity -= n_extra_sinks;
+    par.n_sink_points += n_extra_sinks;
 
     dist_calc(gp, par.ncell);
 
@@ -374,7 +374,6 @@ pub fn delaunay(
     get_cells: bool,
     check_sink: bool,
 ) -> Result<DelaunayResult> {
-    // pt_array contains the grid point locations in the format required by qhull.
     let mut pt_array = Vec::with_capacity(num_points * N_DIMS);
     for gpi in gp.iter().take(num_points) {
         for di in 0..N_DIMS {
@@ -384,15 +383,15 @@ pub fn delaunay(
 
     let qh = QhBuilder::default()
         .delaunay(true)
+        .project_delaunay(true)
         .scale_last(true)
         .triangulate(true)
         .build_managed(N_DIMS, pt_array)
         .map_err(|e| anyhow!("Failed to build Qhull: {e:?}"))?;
 
-    let mut indices: Vec<usize> = Vec::new();
-
     if check_sink {
-        for facet in qh.all_facets() {
+        let mut sink_indices = Vec::new();
+        for facet in qh.facets() {
             if !facet.upper_delaunay() {
                 let neighbors = facet
                     .neighbors()
@@ -403,119 +402,80 @@ pub fn delaunay(
                             .vertices()
                             .ok_or_else(|| anyhow!("Failed to get vertices"))?;
                         for vertex in vertices.iter() {
-                            let ppi = vertex.point_id(&qh);
-                            match ppi {
-                                Ok(ppi) => {
-                                    indices.push(ppi as usize);
-                                }
-                                Err(_) => {
-                                    bail!("Failed to get point ID");
-                                }
-                            }
+                            let ppi = vertex
+                                .point_id(&qh)
+                                .map_err(|_| anyhow!("Failed to get point ID"))?;
+                            sink_indices.push(ppi as usize);
                         }
                     }
                 }
             }
         }
-    }
-
-    for &index in &indices {
-        gp[index].sink = true;
-    }
-
-    for vertex in qh.vertices() {
-        let id = vertex.point_id(&qh);
-        match id {
-            Ok(id) => {
-                let neighbors = vertex
-                    .neighbors()
-                    .ok_or_else(|| anyhow!("Failed to get neighbors"))?;
-                gp[id as usize].num_neigh = neighbors.size(&qh);
-                if gp[id as usize].num_neigh == 0 {
-                    bail!("`qhull` failed silently. A smoother `grid_density` might help.");
-                }
-                gp[id as usize].neigh = {
-                    let mut v = Vec::with_capacity(gp[id as usize].num_neigh);
-                    for _ in 0..gp[id as usize].num_neigh {
-                        v.push(None);
-                    }
-                    v
-                };
-            }
-            Err(_) => {
-                bail!("Failed to get point ID");
-            }
+        for index in sink_indices {
+            gp[index].sink = true;
         }
     }
 
-    let mut point_ids_this_facet: [usize; N_DIMS + 1] = [0; N_DIMS + 1];
-    let mut num_cells: usize = 0;
-    for facet in qh.all_facets() {
+    for gpi in gp.iter_mut().take(num_points) {
+        gpi.neigh.clear();
+        gpi.num_neigh = 0;
+    }
+
+    let mut point_ids_this_facet = [0usize; N_DIMS + 1];
+    let mut facet_id_to_index = HashMap::new();
+    for facet in qh.facets() {
         if !facet.upper_delaunay() {
-            let mut j: usize = 0;
             let vertices = facet
                 .vertices()
                 .ok_or_else(|| anyhow!("Failed to get vertices"))?;
-            for vertex in vertices.iter() {
-                let point_id_this = vertex.point_id(&qh);
-                match point_id_this {
-                    Ok(point_id_this) => {
-                        point_ids_this_facet[j] = point_id_this as usize;
-                        j += 1;
-                    }
-                    Err(_) => {
-                        bail!("Failed to get point ID");
-                    }
-                }
+            for (j, vertex) in vertices.iter().enumerate() {
+                let point_id_this = vertex
+                    .point_id(&qh)
+                    .map_err(|_| anyhow!("Failed to get point ID"))?;
+                point_ids_this_facet[j] = point_id_this as usize;
             }
             for i in 0..=N_DIMS {
                 let id_i = point_ids_this_facet[i];
                 for (j, &id_j) in point_ids_this_facet.iter().enumerate().take(N_DIMS + 1) {
-                    if i != j {
-                        let mut k: usize = 0;
-                        while gp[id_i].neigh[k].is_some() {
-                            match gp[id_i].neigh[k] {
-                                Some(ref neigh_grid) => {
-                                    let grid_id_j = gp[id_j].id;
-                                    if neigh_grid.id == grid_id_j {
-                                        break;
-                                    }
-                                    k += 1;
-                                }
-                                None => {
-                                    bail!(
-                                        "`qhull` failed silently. A smoother `grid_density` might help."
-                                    );
-                                }
-                            }
-                        }
+                    if i != j && !gp[id_i].neigh.contains(&id_j) {
+                        gp[id_i].neigh.push(id_j);
                     }
                 }
             }
-            num_cells += 1;
+            if get_cells {
+                let idx = facet_id_to_index.len();
+                facet_id_to_index.insert(facet.id() as usize, idx);
+            }
         }
     }
 
     for gp_point in &mut gp[..num_points] {
-        gp_point.num_neigh = gp_point
-            .neigh
-            .iter()
-            .filter(|neigh| neigh.is_some())
-            .count();
+        gp_point.num_neigh = gp_point.neigh.len();
+        if gp_point.num_neigh == 0 {
+            bail!("`qhull` failed silently. A smoother `grid_density` might help.");
+        }
     }
 
     if get_cells {
-        let mut cells: Vec<Cell> = Vec::with_capacity(num_cells);
+        let num_cells = facet_id_to_index.len();
+        let mut cells: Vec<Cell> = (0..num_cells)
+            .map(|id| Cell {
+                id,
+                ..Default::default()
+            })
+            .collect();
         let mut fi: usize = 0;
-        for facet in qh.all_facets() {
+        for facet in qh.facets() {
             if !facet.upper_delaunay() {
-                cells[fi].id = facet.id() as usize;
-                fi += 1;
-            }
-        }
-        let mut fi: usize = 0;
-        for facet in qh.all_facets() {
-            if !facet.upper_delaunay() {
+                let vertices = facet
+                    .vertices()
+                    .ok_or_else(|| anyhow!("Failed to get vertices"))?;
+                for (i, vertex) in vertices.iter().enumerate() {
+                    let point_id = vertex
+                        .point_id(&qh)
+                        .map_err(|_| anyhow!("Failed to get point ID"))?;
+                    cells[fi].vertex[i] = point_id as usize;
+                }
                 let neighbors = facet
                     .neighbors()
                     .ok_or_else(|| anyhow!("Failed to get neighbors"))?;
@@ -523,18 +483,12 @@ pub fn delaunay(
                     if neighbor.upper_delaunay() {
                         cells[fi].neigh[i] = None;
                     } else {
-                        let mut ffi: usize = 0;
-                        let mut neighbor_not_found = true;
-                        while ffi < num_cells && neighbor_not_found {
-                            if cells[ffi].id == neighbor.id() as usize {
-                                cells[fi].neigh[i] = Some(ffi);
-                                neighbor_not_found = false;
-                            }
-                            ffi += 1;
-                        }
-                        if ffi >= num_cells && neighbor_not_found {
-                            bail!("Something went wrong with the Delaunay triangulation");
-                        }
+                        let &neigh_idx = facet_id_to_index
+                            .get(&(neighbor.id() as usize))
+                            .ok_or_else(|| {
+                                anyhow!("Something went wrong with the Delaunay triangulation")
+                            })?;
+                        cells[fi].neigh[i] = Some(neigh_idx);
                     }
                 }
                 fi += 1;
@@ -546,19 +500,14 @@ pub fn delaunay(
     }
 }
 
-/// The algorithm works its way up the list of points with one index and down with
-/// another. The 'up' travel stops at the 1st sink point it finds, the 'down' at the
-/// 1st non-sink point. If at that point the 'up' index is lower in value than the
-/// 'down', the points are swapped. This is just a tiny bit tricky because we also
-/// need to make sure all the neigh pointers are swapped. That's why we make an
-/// ordered list of indices and perform the swaps on that as well.
-fn reorder_grid(gp: &mut Vec<Grid>, num_points: usize) -> i32 {
-    let mut n_extra_sinks = 0;
-    let mut indices: Vec<usize> = vec![0; num_points];
-
-    for (i, index) in indices.iter_mut().enumerate().take(num_points) {
-        *index = i;
+/// Partition `gp[..num_points]` so all non-sink points precede sink points,
+/// keeping sequential IDs and remapping neighbor indices accordingly.
+fn reorder_grid(gp: &mut [Grid], num_points: usize) -> usize {
+    if num_points == 0 {
+        return 0;
     }
+    let mut n_extra_sinks = 0;
+    let mut indices: Vec<usize> = (0..num_points).collect();
 
     let mut up_i = 0;
     let mut down_i = num_points - 1;
@@ -575,84 +524,47 @@ fn reorder_grid(gp: &mut Vec<Grid>, num_points: usize) -> i32 {
         n_extra_sinks += 1;
 
         indices.swap(up_i, down_i);
+        gp.swap(up_i, down_i);
 
-        // do the swap
-        let (before, after) = gp.as_mut_slice().split_at_mut(down_i + 1);
-        mem::swap(&mut before[down_i], &mut after[up_i - down_i]);
-
-        // retain the id values as sequential
         gp[down_i].id = down_i as i32;
         gp[up_i].id = up_i as i32;
     }
 
-    /*
-    Now we sort out the .neigh values. An example of how this should work is as
-    follows. Suppose we swapped points 30 and 41. We have fixed up the .id values,
-    but the swap is still shown in the 'indices' array. Thus we will have
-
-            gp[30].id == 30 (but all the other data is from 41)
-            gp[41].id == 41 (but all the other data is from 30)
-            indices[30] == 41
-            indices[41] == 30
-
-    Suppose further that the old value of gp[i].neigh[j] is &gp[30]. We detect that
-    we need to fix it (change it to &gp[41]) because ngi=&gp[30].id=30 !=
-    indices[ngi=30]=41. gp[i].neigh[j] is then reset to &gp[indices[30]] = &gp[41],
-    i.e. to point to the same data as used to be in location 30.
-      */
-
-    for i in 0..num_points {
-        for j in 0..gp[i].num_neigh {
-            if let Some(ref mut neigh_grid) = gp[i].neigh[j] {
-                let ng_i = neigh_grid.id;
-                if ng_i != indices[ng_i as usize] as i32 {
-                    let index = indices[ng_i as usize] as usize;
-                    let new_neigh = mem::take(&mut gp[index]);
-                    gp[i].neigh[j] = Some(Box::new(new_neigh));
-                }
-            }
+    for point in &mut gp[..num_points] {
+        for neigh_idx in &mut point.neigh {
+            *neigh_idx = indices[*neigh_idx];
         }
     }
 
     n_extra_sinks
 }
 
-/// Calculate the distance between grid points
-/// The distance between two points is calculated as the Euclidean distance
-/// between the two points.
+/// Calculate neighbor displacement vectors, unit directions, and Euclidean edge lengths.
 fn dist_calc(gp: &mut [Grid], num_points: usize) {
-    for gp_point in &mut gp[..num_points] {
-        gp_point.dir = {
-            let mut v = Vec::with_capacity(gp_point.num_neigh);
-            for _ in 0..gp_point.num_neigh {
-                v.push(Point::default());
+    for i in 0..num_points {
+        let num_neigh = gp[i].num_neigh;
+        let mut dirs = Vec::with_capacity(num_neigh);
+        let mut ds = RVector::zeros(num_neigh);
+
+        for k in 0..num_neigh {
+            let neigh_idx = gp[i].neigh[k];
+            let mut x = [0.0; N_DIMS];
+            for di in 0..N_DIMS {
+                x[di] = gp[neigh_idx].x[di] - gp[i].x[di];
             }
-            v
-        };
-        gp_point.ds.fill(0.0);
-
-        for (k, (dir, ds)) in gp_point
-            .dir
-            .iter_mut()
-            .zip(gp_point.ds.iter_mut())
-            .enumerate()
-        {
-            if let Some(ref neigh) = gp_point.neigh[k] {
-                dir.x
-                    .iter_mut()
-                    .zip(neigh.x.iter().zip(&gp_point.x))
-                    .for_each(|(dir_x, (&neigh_x, &gp_x))| *dir_x = neigh_x - gp_x);
-
-                *ds = dir.x.iter().map(|&v| v * v).sum::<f64>().sqrt();
-
-                dir.xn
-                    .iter_mut()
-                    .zip(&dir.x)
-                    .for_each(|(xn, &x)| *xn = x / *ds);
+            let len = x.iter().map(|&v| v * v).sum::<f64>().sqrt();
+            let mut xn = [0.0; N_DIMS];
+            if len > 0.0 {
+                for di in 0..N_DIMS {
+                    xn[di] = x[di] / len;
+                }
             }
+            dirs.push(Point { x, xn });
+            ds[k] = len;
         }
 
-        // gp_point.nphot = defaults::RAYS_PER_POINT;
+        gp[i].dir = dirs;
+        gp[i].ds = ds;
     }
 }
 
@@ -686,21 +598,23 @@ fn write_vtk_unstructured_points(gp: &[Grid], par: &ParameterInput) -> Result<()
 
     let qh = QhBuilder::default()
         .delaunay(true)
+        .project_delaunay(true)
         .scale_last(true)
+        .triangulate(true)
         .is_tracing(0)
         .build_managed(N_DIMS, pt_array)
         .map_err(|e| anyhow!("Failed to build Qhull: {e:?}"))?;
 
     let mut l: usize = 0;
 
-    for facet in qh.all_facets() {
+    for facet in qh.facets() {
         if !facet.upper_delaunay() {
             l += 1;
         }
     }
 
     writeln!(file, "CELLS {} {}", l, 5 * l)?;
-    for facet in qh.all_facets() {
+    for facet in qh.facets() {
         if !facet.upper_delaunay() {
             writeln!(file, "4 ")?;
             let vertices = facet
@@ -771,4 +685,116 @@ fn write_vtk_unstructured_points(gp: &[Grid], par: &ParameterInput) -> Result<()
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DelaunayResult;
+    use super::Grid;
+    use super::{delaunay, dist_calc, reorder_grid};
+
+    fn octahedron_with_center() -> Vec<Grid> {
+        let coords = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 0.0],
+        ];
+        coords
+            .iter()
+            .enumerate()
+            .map(|(id, &x)| Grid {
+                id: id as i32,
+                x: x.to_vec(),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn delaunay_3d_builds_neighbors_sinks_and_tetrahedra() {
+        let mut gp = octahedron_with_center();
+        let n = gp.len();
+        let DelaunayResult::Cells(cells) = delaunay(&mut gp, n, true, true).unwrap() else {
+            panic!("expected Delaunay cells");
+        };
+
+        // 6 outer vertices are sinks; interior center point is not.
+        for g in &gp[..6] {
+            assert!(g.sink);
+        }
+        assert!(!gp[6].sink);
+
+        // Center point connects to all 6 outer vertices, and adjacency is symmetric.
+        assert_eq!(gp[6].num_neigh, 6);
+        for (i, g) in gp.iter().enumerate() {
+            assert_eq!(g.num_neigh, g.neigh.len());
+            for &j in &g.neigh {
+                assert!(gp[j].neigh.contains(&i));
+            }
+        }
+
+        // Octahedron split around the origin has 8 tetrahedra of volume 1/6 each (total 4/3).
+        assert_eq!(cells.len(), 8);
+        let mut total_vol = 0.0;
+        for (idx, cell) in cells.iter().enumerate() {
+            assert_eq!(cell.id, idx);
+            let v = |i: usize| &gp[cell.vertex[i]].x;
+            let a = [v(1)[0] - v(0)[0], v(1)[1] - v(0)[1], v(1)[2] - v(0)[2]];
+            let b = [v(2)[0] - v(0)[0], v(2)[1] - v(0)[1], v(2)[2] - v(0)[2]];
+            let c = [v(3)[0] - v(0)[0], v(3)[1] - v(0)[1], v(3)[2] - v(0)[2]];
+            let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+            total_vol += det.abs() / 6.0;
+            for neigh in cell.neigh.iter().flatten() {
+                assert!(cells[*neigh].neigh.contains(&Some(idx)));
+            }
+        }
+        assert!((total_vol - 4.0 / 3.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn reorder_grid_partitions_sinks_and_remaps_neighbors() {
+        let mut gp = octahedron_with_center();
+        let n = gp.len();
+        delaunay(&mut gp, n, false, true).unwrap();
+
+        let original_coords: Vec<Vec<f64>> = gp.iter().map(|g| g.x.clone()).collect();
+        let moved = reorder_grid(&mut gp, n);
+        assert_eq!(moved, 1);
+
+        // Center point moved to index 0; all remaining 6 points are sinks.
+        assert!(!gp[0].sink);
+        assert_eq!(gp[0].x, original_coords[6]);
+        assert!(gp[1..].iter().all(|g| g.sink));
+
+        // IDs are sequential and every neighbor link still connects the same physical points.
+        for (i, g) in gp.iter().enumerate() {
+            assert_eq!(g.id, i as i32);
+            for &j in &g.neigh {
+                assert!(gp[j].neigh.contains(&i));
+            }
+        }
+        assert_eq!(gp[0].num_neigh, 6);
+    }
+
+    #[test]
+    fn dist_calc_populates_edge_vectors_and_lengths() {
+        let mut gp = octahedron_with_center();
+        let n = gp.len();
+        delaunay(&mut gp, n, false, true).unwrap();
+        dist_calc(&mut gp, n);
+
+        // Every edge from the origin to an octahedron vertex has length 1.
+        assert_eq!(gp[6].dir.len(), 6);
+        assert_eq!(gp[6].ds.len(), 6);
+        for k in 0..6 {
+            assert!((gp[6].ds[k] - 1.0).abs() < 1e-15);
+            let unit_norm = gp[6].dir[k].xn.iter().map(|&v| v * v).sum::<f64>().sqrt();
+            assert!((unit_norm - 1.0).abs() < 1e-15);
+        }
+    }
 }

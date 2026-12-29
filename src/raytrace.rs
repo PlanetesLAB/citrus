@@ -778,12 +778,9 @@ fn line_plane_intersect(
             dx[0] * grid.dir[i].x[0] + dx[1] * grid.dir[i].x[1] + dx[2] * grid.dir[i].x[2];
         if denominator.abs() > 0.0 {
             let newdist = numerator / denominator;
-            if newdist < ds
-                && newdist > cutoff
-                && let Some(neigh) = &grid.neigh[i]
-            {
+            if newdist < ds && newdist > cutoff {
                 ds = newdist;
-                nposn = neigh.id as usize;
+                nposn = grid.neigh[i];
             }
         }
     }
@@ -1351,20 +1348,12 @@ fn trace_ray_smooth(
             for ei in 0..buffer.num_edges {
                 let gi0 = rtp.simplices[dci].vertex[buffer.edge_vertex_indices[ei][0]];
                 let gi1 = rtp.simplices[dci].vertex[buffer.edge_vertex_indices[ei][1]];
-                let mut neighbor_not_found = true;
-                let mut edge_index = 0;
-                for k in 0..gp[gi0].num_neigh {
-                    if let Some(neigh) = &gp[gi0].neigh[k]
-                        && neigh.id == gi1 as i32
-                    {
-                        neighbor_not_found = false;
-                        edge_index = k;
-                        break;
-                    }
-                }
-                if neighbor_not_found {
+                let Some(edge_index) = gp[gi0].neigh[..gp[gi0].num_neigh]
+                    .iter()
+                    .position(|&neigh_id| neigh_id == gi1)
+                else {
                     return Err(RTCError::NeighborNotFound);
-                }
+                };
                 for di in 0..N_DIMS {
                     buffer.edge_velocities[ei][di] = gp[gi0].v2[3 * edge_index + di];
                 }
@@ -1611,12 +1600,13 @@ fn convert_cell_to_simplex(cells: &[Cell], par: &ParameterInput, gp: &[Grid]) ->
     for (icell, cell) in cells.iter().enumerate() {
         let mut simplex = Simplex {
             id: icell,
+            vertex: UVector::zeros(N_DIMS + 1),
+            centres: RVector::zeros(N_DIMS),
             neigh: vec![None; N_DIMS + 1],
-            ..Default::default()
         };
 
         for vi in 0..=N_DIMS {
-            simplex.vertex[vi] = cell.vertex[vi].as_ref().map_or(0, |grid| grid.id) as usize;
+            simplex.vertex[vi] = cell.vertex[vi];
 
             let gi = simplex.vertex[vi];
             for di in 0..N_DIMS {
@@ -1739,9 +1729,7 @@ fn prepare_raytrace(gp: &mut [Grid], par: &ParameterInput) -> Result<Option<RTPr
             DelaunayResult::Cells(mut cells) => {
                 for (icell, cell) in cells.iter_mut().enumerate() {
                     for di in 0..N_DIMS {
-                        let sum: f64 = (0..NUM_FACES)
-                            .map(|vi| cell.vertex[vi].as_ref().map_or(0.0, |grid| grid.x[di]))
-                            .sum();
+                        let sum: f64 = (0..NUM_FACES).map(|vi| gp[cell.vertex[vi]].x[di]).sum();
                         cell.centre[di] = sum * N_FACES_INV;
                     }
                     cell.id = icell;
@@ -2111,16 +2099,6 @@ mod tests {
 
     #[test]
     fn line_plane_intersect_picks_nearest_voronoi_face_or_keeps_current() {
-        let far_neigh = Grid {
-            id: 1,
-            x: vec![10.0, 0.0, 0.0],
-            ..Default::default()
-        };
-        let near_neigh = Grid {
-            id: 2,
-            x: vec![2.0, 0.0, 0.0],
-            ..Default::default()
-        };
         let cell = Grid {
             id: 7,
             x: vec![0.0, 0.0, 0.0],
@@ -2135,7 +2113,7 @@ mod tests {
                     xn: [1.0, 0.0, 0.0],
                 },
             ],
-            neigh: vec![Some(Box::new(far_neigh)), Some(Box::new(near_neigh))],
+            neigh: vec![1, 2],
             ..Default::default()
         };
 
