@@ -665,22 +665,20 @@ fn calc_grid_cont_dust_opacity(
     freq: f64,
     lam_kap: Option<&LamKap>,
 ) -> Result<()> {
-    let kappa = if par.dust_file.is_none() {
-        RVector::from_elem(1, 0.0)
-    } else if let Some(lk) = lam_kap {
-        RVector::from_elem(1, interpolate_kappa(freq, &lk.lam.view(), &lk.kap.view())?)
-    } else {
-        RVector::from_elem(1, 0.0)
+    const DEFAULT_GAS_TO_DUST_RATIO: f64 = 100.0;
+
+    let kappa = match lam_kap {
+        Some(lk) => RVector::from_elem(1, interpolate_kappa(freq, &lk.lam.view(), &lk.kap.view())?),
+        None => RVector::from_elem(1, 0.0),
     };
 
     let mut knus = RVector::from_elem(1, 0.0);
     let mut dusts = RVector::from_elem(1, 0.0);
-    let freqs = RVector::from_elem(1, 0.0);
+    let freqs = RVector::from_elem(1, freq);
 
     for gpi in gp.iter_mut().take(par.ncell) {
-        let gas_to_dust_ratio: f64 = 0.0; // TODO
         let t_kelvin = get_dust_temp(&gpi.t);
-        let dtg = get_dtg(par, &gpi.dens.view(), gas_to_dust_ratio);
+        let dtg = get_dtg(par, &gpi.dens.view(), DEFAULT_GAS_TO_DUST_RATIO);
         calc_dust_data(
             &mut knus,
             &mut dusts,
@@ -1817,9 +1815,9 @@ pub fn raytrace(
                     if mol_i == 0 && line_i == 0 {
                         continue;
                     }
-                    let abs_delta_freq = img.freq - mol_data_i.freq[line_i];
+                    let abs_delta_freq = (img.freq - mol_data_i.freq[line_i]).abs();
                     if abs_delta_freq < min_freq {
-                        min_freq = abs_delta_freq.abs();
+                        min_freq = abs_delta_freq;
                         cmb_mol_i = mol_i;
                         cmb_line_i = line_i;
                     }
@@ -2068,9 +2066,17 @@ pub fn raytrace(
 
 #[cfg(test)]
 mod tests {
+    use codata as cc;
+    use planetes_ext::physics::Blackbody;
     use planetes_ext::types::RVector;
 
-    use super::{calc_line_amp_erf, calc_line_amp_interp, calc_line_amp_sample};
+    use crate::config::ParameterInput;
+    use crate::engine::LamKap;
+    use crate::grid::Grid;
+
+    use super::{
+        calc_grid_cont_dust_opacity, calc_line_amp_erf, calc_line_amp_interp, calc_line_amp_sample,
+    };
 
     #[test]
     fn calc_line_amp_sample_averages_gaussian_profile() {
@@ -2101,5 +2107,29 @@ mod tests {
         // Tiny velocity gradient falls back smoothly to the midpoint Gaussian.
         let small = calc_line_amp_erf(binv, 200.0, 0.0, 1e-4);
         assert!((small - (-1.0_f64).exp()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn calc_grid_cont_dust_opacity_uses_frequency_and_finite_dtg() {
+        let par = ParameterInput {
+            ncell: 1,
+            ..Default::default()
+        };
+        let mut gp = vec![Grid {
+            dens: RVector::from_vec(vec![1e6]),
+            t: [30.0, 20.0],
+            ..Default::default()
+        }];
+        let lk = LamKap {
+            lam: RVector::from_vec(vec![-3.0, -2.0, -1.0]),
+            kap: RVector::from_vec(vec![3.0, 1.0, -1.0]),
+        };
+        let freq = cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / 1e-2;
+        calc_grid_cont_dust_opacity(&mut gp, &par, freq, Some(&lk)).unwrap();
+
+        let expected_knu = 10.0 * cc::ATOMIC_UNIT_OF_MASS_CGS * 2.4 * 1e6 / 100.0;
+        let expected_dust = Blackbody::new(20.0).b_nu(freq);
+        assert!(((gp[0].cont.knu - expected_knu) / expected_knu).abs() < 1e-12);
+        assert!(((gp[0].cont.dust - expected_dust) / expected_dust).abs() < 1e-15);
     }
 }
