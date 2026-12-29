@@ -6,11 +6,8 @@ documentation = "https://docs.planeteslab.org/citrus/"
 
 [dependencies]
 anyhow = "1.0.104"
-blas-src = { version = "0.14.0", features = ["accelerate"] }
 codata = "0.2.2"
-fitsio = "0.21.10"
-ndarray = { version = "0.17.2", features = ["rayon", "serde", "blas"] }
-ndarray-linalg = "0.18.1"
+ndarray = { version = "0.17.2", features = ["rayon", "serde"] }
 planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.11.0", features = [
     "serde",
 ] }
@@ -21,10 +18,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 statrs = "0.19.1"
 toml = "1.1.8"
 
-[build-dependencies]
-autotools = "0.2.7"
-
 [profile.release]
 lto = true        # Link-time optimization
-codegen-units = 1 # Slower build times, but more optimizationanyhow = "1.0.95"
+codegen-units = 1 # Slower build times, but more optimization
 opt-level = 3     # Highest optimization level

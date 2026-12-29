@@ -7,7 +7,6 @@ use std::vec;
 use anyhow::Result;
 use anyhow::anyhow;
 use codata as cc;
-use ndarray_linalg::{SVD, Solve};
 use planetes_ext::physics::Blackbody;
 use planetes_ext::types::{RMatrix, RVector, UVector};
 use qhull::QhBuilder;
@@ -127,7 +126,7 @@ impl ChainContext {
                     && simplices[self.isimplex].neigh[fi].is_none_or(|n| !(self.cell_visited)[n])
                 {
                     let face = rtp.simplices[self.isimplex].extract_face(fi, &rtp.vertex_coords);
-                    let mut intersect = face.intersect_line_with_face(x, dir)?;
+                    let mut intersect = face.intersect_line_with_face(x, dir);
                     intersect.fi = fi;
                     if intersect.orientation == Orientation::ExitFace {
                         if intersect.coll_par - constants::CITRUS_RT_EPS > 0.0 {
@@ -356,8 +355,7 @@ impl Face {
         facebasis
     }
 
-    fn intersect_line_with_face(&self, x: &RVector, dir: &RVector) -> Result<Intersect, RTCError> {
-        let eps_inv = 1.0 / constants::CITRUS_RT_EPS;
+    fn intersect_line_with_face(&self, x: &RVector, dir: &RVector) -> Intersect {
         let mut vs = RMatrix::zeros((N_DIMS - 1, N_DIMS));
         let mut norm = RVector::zeros(N_DIMS);
         let mut px_in_face = RVector::zeros(N_DIMS - 1);
@@ -381,36 +379,7 @@ impl Face {
                 norm[di] = vs[[0, j]] * vs[[1, k]] - vs[[0, k]] * vs[[1, j]];
             }
         } else {
-            // Calculate norm via SVD
-            let svd_res = vs.svd(false, true).map_err(|_| RTCError::SVDFail)?;
-            let svs = svd_res.1;
-            let svv = svd_res.2.ok_or(RTCError::SVDFail)?;
-
-            let ci = 0;
-            let mut ci_of_max = ci;
-            let mut max_singular_value = svs[ci];
-            for ci in 1..N_DIMS {
-                if svs[ci] > max_singular_value {
-                    ci_of_max = ci;
-                    max_singular_value = svs[ci];
-                }
-            }
-            let mut ci_of_min: isize = -1;
-            for ci in 0..N_DIMS {
-                if ci == ci_of_max {
-                    continue;
-                }
-                let singular_value = svs[ci];
-                if singular_value * eps_inv < max_singular_value {
-                    if ci_of_min >= 0 {
-                        return Err(RTCError::NonSpan);
-                    }
-                    ci_of_min = ci as isize;
-                }
-            }
-            for di in 0..N_DIMS {
-                norm[di] = svv[[di, ci_of_min as usize]];
-            }
+            unreachable!("only 2D and 3D simplices are supported");
         }
 
         let mut test_sum_for_clockwise = 0.0;
@@ -425,7 +394,7 @@ impl Face {
         intersect.orientation = match norm_dot_dx {
             x if x > 0.0 => Orientation::ExitFace,
             x if x < 0.0 => Orientation::EntryFace,
-            _ => return Ok(intersect),
+            _ => return intersect,
         };
 
         let mut numerator = 0.0;
@@ -457,19 +426,7 @@ impl Face {
                 intersect.bary[2] = (-t_mat[1][0] * b_vec[0] + t_mat[0][0] * b_vec[1]) / det;
             }
         } else {
-            let mut t = RMatrix::zeros((N_DIMS - 1, N_DIMS - 1));
-            let mut b = RVector::zeros(N_DIMS - 1);
-            for i in 0..N_DIMS - 1 {
-                for j in 0..N_DIMS - 1 {
-                    t[[i, j]] = face_plus_basis.r[j + 1][i] - face_plus_basis.r[0][i];
-                }
-                b[i] = px_in_face[i] - face_plus_basis.r[0][i];
-            }
-            let x = t.solve(&b).map_err(|_| RTCError::SolverFail)?;
-
-            for i in 0..N_DIMS - 1 {
-                intersect.bary[i + 1] = x[i];
-            }
+            unreachable!("only 2D and 3D simplices are supported");
         }
 
         intersect.bary[0] = 1.0;
@@ -492,7 +449,7 @@ impl Face {
             }
         }
 
-        Ok(intersect)
+        intersect
     }
 }
 
@@ -607,7 +564,7 @@ fn follow_ray_through_cells(
         for fi in 0..num_faces {
             if simplex.neigh[fi].is_none() {
                 let face = rtp.simplices[isimplex].extract_face(fi, &rtp.vertex_coords);
-                let mut intersect = face.intersect_line_with_face(x, dir)?;
+                let mut intersect = face.intersect_line_with_face(x, dir);
                 intersect.fi = fi;
                 if intersect.orientation == Orientation::EntryFace
                     && intersect.coll_par + constants::CITRUS_RT_EPS > 0.0
