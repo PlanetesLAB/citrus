@@ -837,7 +837,7 @@ fn trace_ray(
         let (ds, nposn) = line_plane_intersect(&gp[posn], &x, &dx, -2.0 * zp - col, cutoff);
         if par.polarization {
             let (snu_pol, alpha) =
-                source_fn_polarized(&gp[posn].mag_field, &gp[posn].cont, &img.rotation_matrix)?;
+                source_fn_polarized(&gp[posn].mag_field, &gp[posn].cont, &img.rotation_matrix);
             let dtau = alpha * ds;
             let (mut remnant_snu, _) = calc_source_fn(dtau, par.taylor_cutoff);
             remnant_snu *= ds;
@@ -1407,7 +1407,7 @@ fn trace_ray_smooth(
                     &gips[2].magnetic_field,
                     &gips[2].cont,
                     &img.rotation_matrix,
-                )?;
+                );
                 let dtau = alpha * ds;
                 let (mut remnant_snu, _) = calc_source_fn(dtau, par.taylor_cutoff);
                 remnant_snu *= ds;

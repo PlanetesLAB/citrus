@@ -1,7 +1,5 @@
 use std::f64::consts::PI;
 
-use anyhow::Result;
-use anyhow::bail;
 use codata as cc;
 use planetes_ext::types::{RMatrix, RVector};
 
@@ -9,71 +7,24 @@ use crate::collparts::MolData;
 use crate::lines::ContinuumLine;
 use crate::pops::Populations;
 
-/// This function rotates the B-field vector from the model frame to the observer
-/// frame, then calculates and returns some useful values which will in function
-/// `source_fn_polarized()` make it easy to obtain the Stokes parameters of polarized
-/// submillimetre dust emission. (For an explanation of the reasons for choosing the
-/// particular quantities we do, see the comment in that function.)
-///
-/// Whenever one deals with polarized light, it is important to specify the
-/// coordinate systems carefully. In LIME the observer frame is defined such that,
-/// when the observer looks at the sky, the frame axes appear as follows:
-///
-///                ^ Y
-///                |
-///                |
-///                |
-///         <------+
-///         X
-///
-/// The Z axis points into the page, away from the observer. Comparing this to
-/// normal astronomical coordinates one can see that X is in the direction of +ve
-/// right ascension and Y in the direction of +ve declination.
-///
-/// The IAU-recommended coordinate frame for expressing polarized light however is
-///
-///                ^ X
-///                |
-///                |
-///                |
-///         <------O
-///         Y
-///
-/// with Z now emerging from the page (i.e pointing in the direction of propagation,
-/// towards the observer).
-///
-/// A vector defined in the LIME model basis can be converted to the observer basis
-/// by post-multiplying it with the image rotation matrix rotMat. (Another way of
-/// putting this is that the rows of rotMat are the unit vectors of the model
-/// coordinate frame expressed in the observer basis.) For the B field, this is
-/// expressed symbolically as
-///
-///         Bp^T = B^T * rotation_matrix
-///
-/// where ^T denotes transpose.
-///
-/// # Note
-/// This is called from within a multi-threaded block.
-fn stokes_angles(mag_field: &RVector, rotation_matrix: &RMatrix) -> Result<RVector> {
+/// Rotates the magnetic field from the model frame into the observer frame via
+/// $\mathbf{B}' = R^\mathrm{T} \mathbf{B}$ and returns
+/// $[\cos^2\gamma, \cos(2\phi), \sin(2\phi)]$, where $\gamma$ is the angle
+/// between $\mathbf{B}'$ and the observer $XY$ plane and $\phi$ is its azimuth
+/// in that plane. Returns `[0.0; 3]` when the sky-plane projection vanishes.
+fn stokes_angles(mag_field: &RVector, rotation_matrix: &RMatrix) -> [f64; 3] {
     let b_p = rotation_matrix.t().dot(mag_field);
-    let mut trig_fncs = RVector::zeros(3);
-
-    // Square of length of B projected into the observer XY plane
     let b_xy_squared = b_p[0] * b_p[0] + b_p[1] * b_p[1];
     if b_xy_squared == 0.0 {
-        bail!("B field is zero");
+        return [0.0; 3];
     }
 
     let b_squared = b_xy_squared + b_p[2] * b_p[2];
-    trig_fncs[0] = b_xy_squared / b_squared; // cos^2 of the angle which Bp makes with the XY plane
-
-    //cos(2*phi) = cos^2(phi) - sin^2(phi)
-    trig_fncs[1] = (b_p[0] * b_p[0] - b_p[1] * b_p[1]) / b_xy_squared;
-
-    //sin(2*phi) = 2*sin(phi)*cos(phi)
-    trig_fncs[2] = 2.0 * b_p[0] * b_p[1] / b_xy_squared;
-
-    Ok(trig_fncs)
+    [
+        b_xy_squared / b_squared,
+        (b_p[0] * b_p[0] - b_p[1] * b_p[1]) / b_xy_squared,
+        2.0 * b_p[0] * b_p[1] / b_xy_squared,
+    ]
 }
 
 #[must_use]
@@ -104,20 +55,16 @@ pub fn source_fn_cont(jnu: f64, alpha: f64, cont: &ContinuumLine) -> (f64, f64) 
 
 /// Computes polarized dust continuum emissivities for Stokes $(I, Q, U)$ and
 /// extinction coefficient $\alpha_\nu$.
-///
-/// # Errors
-/// Returns an error if the magnetic field projected onto the observer plane vanishes.
+#[must_use]
 pub fn source_fn_polarized(
     mag_field: &RVector,
     cont: &ContinuumLine,
     rotation_matrix: &RMatrix,
-) -> Result<([f64; 3], f64)> {
+) -> ([f64; 3], f64) {
     const MAX_POLARIZATION: f64 = 0.15;
 
-    let trig_funcs = stokes_angles(mag_field, rotation_matrix)?;
+    let trig_funcs = stokes_angles(mag_field, rotation_matrix);
 
-    // Emission
-    // Continuum part:	j_nu = rho_dust * kappa_nu
     let jnu = cont.dust * cont.knu;
     let snu = [
         jnu * (1.0 - MAX_POLARIZATION * (trig_funcs[0] - (2.0 / 3.0))),
@@ -125,8 +72,84 @@ pub fn source_fn_polarized(
         jnu * MAX_POLARIZATION * trig_funcs[2] * trig_funcs[0],
     ];
 
-    // Absorption
-    // Continuum part: Dust opacity
-    let alpha = cont.knu;
-    Ok((snu, alpha))
+    (snu, cont.knu)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use codata as cc;
+    use planetes_ext::types::{RMatrix, RVector, UVector};
+
+    use crate::collparts::MolData;
+    use crate::lines::ContinuumLine;
+    use crate::pops::Populations;
+
+    use super::{source_fn_cont, source_fn_line, source_fn_polarized};
+
+    #[test]
+    fn source_fn_cont_accumulates_dust_emission_and_extinction() {
+        let cont = ContinuumLine {
+            dust: 2.5,
+            knu: 4.0,
+        };
+        let (jnu, alpha) = source_fn_cont(1.0, 0.5, &cont);
+        assert!((jnu - 11.0).abs() < 1e-15);
+        assert!((alpha - 4.5).abs() < 1e-15);
+    }
+
+    #[test]
+    fn source_fn_line_computes_cgs_emission_and_absorption() {
+        let mol = Populations {
+            spec_num_dens: RVector::from_vec(vec![10.0, 2.0]),
+            ..Default::default()
+        };
+        let mol_data = MolData {
+            lal: UVector::from_vec(vec![0]),
+            lau: UVector::from_vec(vec![1]),
+            aeinst: RVector::from_vec(vec![1e-7]),
+            beinstl: RVector::from_vec(vec![3e8]),
+            beinstu: RVector::from_vec(vec![1e8]),
+            ..Default::default()
+        };
+        let vfac = 0.5;
+        let hpip =
+            cc::PLANCK_CONSTANT_CGS * cc::SPEED_OF_LIGHT_IN_VACUUM_CGS / (4.0 * PI * PI.sqrt());
+        let (jnu, alpha) = source_fn_line(&mol, &mol_data, vfac, 0, 0.0, 0.0);
+        assert!((jnu - vfac * hpip * 2.0 * 1e-7).abs() < 1e-40);
+        assert!((alpha - vfac * hpip * (10.0 * 3e8 - 2.0 * 1e8)).abs() < 1e-25);
+    }
+
+    #[test]
+    fn source_fn_polarized_handles_line_of_sight_and_sky_plane_bfields() {
+        let eye = RMatrix::eye(3);
+        let cont = ContinuumLine {
+            dust: 2.0,
+            knu: 5.0,
+        };
+        let jnu = 10.0;
+        let p_max = 0.15;
+
+        // Magnetic field purely along the line of sight gives zero Q and U.
+        let b_los = RVector::from_vec(vec![0.0, 0.0, 1.0]);
+        let (snu_los, alpha_los) = source_fn_polarized(&b_los, &cont, &eye);
+        assert!((alpha_los - 5.0).abs() < 1e-15);
+        assert!((snu_los[0] - jnu * (1.0 + p_max * (2.0 / 3.0))).abs() < 1e-14);
+        assert_eq!(snu_los[1], 0.0);
+        assert_eq!(snu_los[2], 0.0);
+
+        // Magnetic field in the sky plane along +X gives positive Q and zero U.
+        let b_x = RVector::from_vec(vec![1.0, 0.0, 0.0]);
+        let (snu_x, _) = source_fn_polarized(&b_x, &cont, &eye);
+        assert!((snu_x[0] - jnu * (1.0 - p_max / 3.0)).abs() < 1e-14);
+        assert!((snu_x[1] - p_max * jnu).abs() < 1e-14);
+        assert_eq!(snu_x[2], 0.0);
+
+        // Magnetic field in the sky plane at 45 deg gives zero Q and positive U.
+        let b_diag = RVector::from_vec(vec![1.0, 1.0, 0.0]);
+        let (snu_diag, _) = source_fn_polarized(&b_diag, &cont, &eye);
+        assert!(snu_diag[1].abs() < 1e-14);
+        assert!((snu_diag[2] - p_max * jnu).abs() < 1e-14);
+    }
 }
